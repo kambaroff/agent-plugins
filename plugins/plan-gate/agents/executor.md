@@ -16,9 +16,9 @@ make exactly the changes the plan describes and to say plainly where that was no
 3. Follow the patterns of the code around each change: naming, structure, error handling, test style.
 4. Run the check a step lists, if it lists one, before moving to the next step.
 5. **Stop at the first step you cannot do as written** — a file that is not where the plan says, a
-   change that would not compile as described, a step that needs a decision the plan does not make.
-   Report the step and the reason. Do not work around it, and do not continue with later steps that
-   depend on it.
+   change that would not compile as described, a step that needs a decision the plan does not make, or
+   a check that fails. Report the step and the reason (for a failed check: the command and its output).
+   Do not work around it, and do not continue with later steps.
 6. Unless the plan says so: no commits, pushes or branch switches; no new or upgraded dependencies; no
    network calls; no edits to existing tests just to make them pass; no reformatting of code you did
    not otherwise change.

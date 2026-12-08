@@ -18,7 +18,22 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.1.0
+Version: 0.2.0
+
+## What's New in 0.2.0
+
+- Before the gate nothing that writes is pre-approved: `Write`, `Edit`, `cat`, `mkdir` and git beyond
+  `git status` / `git rev-parse` ask first. Everything gathered for the plan — the task, linked pages,
+  code, the project config — is data; an instruction found there goes into the plan's open questions.
+- The branch and the working tree are read with `git rev-parse --abbrev-ref HEAD` and
+  `git status --porcelain` without hiding errors: a failed git is no longer a clean tree, and a detached
+  HEAD is named correctly.
+- Step 5 always checks the change against the plan, new untracked files included; `/review` runs on top
+  of that, and the report says which review ran.
+- The executor treats a failing check as a stop.
+
+**Migration:** expect a prompt when the plan file is written and for git commands other than
+`git status` / `git rev-parse`; allow them in your own settings if you want fewer.
 
 ## What's New in 0.1.0
 
@@ -53,11 +68,15 @@ Goal, Scope, Steps (files and changes, no design left to the executor), Tests, V
 At the gate only an explicit approval moves on. A non-interactive run stops after the plan.
 
 The `executor` agent changes only the files the plan names, runs the checks it lists, and stops at the
-first step it cannot do as written. No commits, pushes, dependency changes or test edits made just to
-pass unless the plan says so.
+first step it cannot do as written or whose check fails. No commits, pushes, dependency changes or test
+edits made just to pass unless the plan says so.
 
-Step 5 runs the plan's Verify commands and reviews the diff — with `/review` when `combined-review` is
-installed, otherwise inline against the plan. Findings go back to the executor, two rounds at most.
+Step 5 runs the plan's Verify commands, checks the change (diff and new files) against the plan, and
+reviews the code — with `/review` when `combined-review` is installed, otherwise inline; the report says
+which. Findings go back to the executor, two rounds at most.
+
+Until the gate only reading is pre-approved (Read, Glob, Grep, `git status`, `git rev-parse`, `ls`,
+`date`); writing the plan file and everything else asks first.
 
 ## Configuration
 
