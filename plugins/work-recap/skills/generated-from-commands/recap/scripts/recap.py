@@ -24,12 +24,16 @@ comments with path:line, approvals, opened / merged / closed.
 <zone> is an IANA name (Europe/Berlin), an offset (+05:00) or `local` (default).
 Where IANA names are not available (Windows without tzdata) pass an offset.
 
-Exit code: 0; 1 when feed finds no events inside the window; 2 on bad input.
+Exit code: 0; 1 when feed finds no events inside the window; 2 on bad input
+(including an error body from the forge instead of a list of events and an
+event of an unexpected shape); 3 on an internal error. Nothing but an empty
+window exits with 1.
 """
 import argparse
 import json
 import re
 import sys
+import traceback
 from datetime import date, datetime, timedelta, timezone
 
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -50,6 +54,8 @@ def parse_tz(name):
         return timezone.utc
     m = re.fullmatch(r"([+-])(\d{1,2})(?::?(\d{2}))?", text)
     if m:
+        if int(m.group(3) or 0) > 59:
+            raise BadInput(f"offset out of range: {name}")
         minutes = int(m.group(2)) * 60 + int(m.group(3) or 0)
         if minutes > 14 * 60:
             raise BadInput(f"offset out of range: {name}")
@@ -87,13 +93,19 @@ def parse_day(text, today):
             raise BadInput(f"not a date: {text}")
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?", text)
     if m:
-        try:
-            if m.group(3):
-                return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-            day = date(today.year, int(m.group(2)), int(m.group(1)))
-            return day if day <= today else date(today.year - 1, day.month, day.day)
-        except ValueError:
-            raise BadInput(f"not a date: {text}")
+        day_number, month = int(m.group(1)), int(m.group(2))
+        if m.group(3):
+            try:
+                return date(int(m.group(3)), month, day_number)
+            except ValueError:
+                raise BadInput(f"not a date: {text}")
+        for year in range(today.year, today.year - 9, -1):
+            try:
+                day = date(year, month, day_number)
+            except ValueError:
+                continue
+            if day <= today:
+                return day
     raise BadInput(f"not a date: {text}")
 
 
@@ -186,22 +198,32 @@ def parse_time(text):
 
 
 def load_events(text):
-    """Events from one file: a JSON array, or several arrays written one after another."""
+    """Events from one file: a JSON array, or several arrays written one after another.
+
+    An empty file, or an object that is not an event (an error body such as
+    {"message": "401 Unauthorized"}), is bad input: the request failed, it did not
+    return an empty feed.
+    """
     decoder = json.JSONDecoder()
-    events, pos = [], 0
+    events, pos, values = [], 0, 0
     while True:
         while pos < len(text) and text[pos].isspace():
             pos += 1
         if pos >= len(text):
+            if not values:
+                raise BadInput("no JSON in the input: the request for the feed returned nothing")
             return events
         try:
             value, pos = decoder.raw_decode(text, pos)
         except ValueError as error:
             raise BadInput(f"not JSON: {error}")
+        values += 1
         if isinstance(value, list):
             events += [item for item in value if isinstance(item, dict)]
-        elif isinstance(value, dict):
+        elif isinstance(value, dict) and value.get("created_at"):
             events.append(value)
+        else:
+            raise BadInput(f"not a list of events: {first_line(json.dumps(value, ensure_ascii=False), 120)}")
 
 
 def first_line(text, cap):
@@ -223,23 +245,37 @@ def from_gitlab(e, cap):
     action = (e.get("action_name") or "").strip()
     if push:
         title = push.get("commit_title") or ""
-        record.update(
-            kind="push",
-            branch=push.get("ref") or "",
-            commits=push.get("commit_count"),
-            title=title,
-            merge=bool(MERGE_TITLE.match(title)),
-            action=push.get("action") or action,
-        )
+        push_action = push.get("action") or action
+        ref_type = push.get("ref_type") or "branch"
+        if push.get("ref_count"):
+            refs = "branches" if ref_type == "branch" else f"{ref_type}s"
+            record.update(kind="other", text=f"pushed {push['ref_count']} {refs} at once")
+        elif push_action == "removed":
+            record.update(kind="other", text=f"deleted {ref_type} {push.get('ref') or ''}".rstrip())
+        else:
+            record.update(
+                kind="push",
+                branch=push.get("ref") or "",
+                commits=push.get("commit_count"),
+                title=title,
+                merge=bool(MERGE_TITLE.match(title)),
+                action=push_action,
+            )
     elif note:
         kind = note.get("noteable_type") or e.get("target_type") or ""
         number = note.get("noteable_iid")
         position = note.get("position") or {}
+        if position.get("new_line") is not None:
+            path, line = position.get("new_path"), position.get("new_line")
+        elif position.get("old_line") is not None:
+            path, line = position.get("old_path"), position.get("old_line")
+        else:
+            path, line = position.get("new_path") or position.get("old_path"), None
         record.update(
             kind="comment",
             target=f"{'!' if kind == 'MergeRequest' else '#'}{number}" if number is not None else kind,
-            path=position.get("new_path") or position.get("old_path"),
-            line=position.get("new_line") or position.get("old_line"),
+            path=path,
+            line=line,
             body=first_line(note.get("body"), cap),
         )
     elif e.get("target_type") == "MergeRequest":
@@ -267,13 +303,14 @@ def from_github(e, cap):
     if kind == "PushEvent":
         commits = payload.get("commits") or []
         title = first_line(commits[-1].get("message"), 200) if commits else ""
+        head = payload.get("head") or ""
         record.update(
             kind="push",
             branch=re.sub(r"^refs/heads/", "", payload.get("ref") or ""),
             commits=payload.get("size", len(commits) or None),
             title=title,
             merge=bool(MERGE_TITLE.match(title)),
-            action="pushed",
+            action=f"pushed, head {head[:7]}" if head and not commits else "pushed",
         )
     elif kind == "PullRequestEvent":
         action = payload.get("action") or ""
@@ -319,7 +356,11 @@ def digest(events, forge, start, end, cap=160):
     for e in events:
         if not e.get("created_at"):
             continue
-        record = convert(e, cap)
+        try:
+            record = convert(e, cap)
+        except (AttributeError, TypeError, KeyError, IndexError) as error:
+            shown = first_line(json.dumps(e, ensure_ascii=False), 120)
+            raise BadInput(f"an event of an unexpected shape ({type(error).__name__}): {shown}")
         if start <= record["when"] < end:
             records.append(record)
     records.sort(key=lambda r: r["when"])
@@ -366,7 +407,10 @@ def render_feed(result, tz, several_days):
             approvals = [at(r["when"]) for r in target["events"] if r["kind"] == "approved"]
             for r in target["events"]:
                 if r["kind"] == "comment":
-                    place = f"{r['path']}:{r['line']}" if r.get("path") else "general"
+                    if r.get("path"):
+                        place = f"{r['path']}:{r['line']}" if r.get("line") is not None else r["path"]
+                    else:
+                        place = "general"
                     out.append(f"    {at(r['when'])} comment {place} | {r['body']}")
                 elif r["kind"] == "other":
                     out.append(f"    {at(r['when'])} {r.get('text', '')}".rstrip())
@@ -442,36 +486,43 @@ def main(argv=None):
     f.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
-        tz = parse_tz(a.tz)
-        if a.command == "window":
-            now = datetime.now(tz).date() if tz is not None else date.today()
-            today = parse_day(a.today, now) if a.today else now
-            result = window(a.period, today, parse_workdays(a.workdays), tz)
-            print(json.dumps(result, indent=2) if a.json else render_window(result))
-            return 0
-        start, end = parse_time(a.start), parse_time(a.end)
-        if start >= end:
-            raise BadInput("--start must be earlier than --end")
-        events = []
-        for path in a.files:
-            try:
-                if path == "-":
-                    text = sys.stdin.read()
-                else:
-                    with open(path, encoding="utf-8-sig", errors="replace") as handle:
-                        text = handle.read()
-            except OSError as error:
-                raise BadInput(f"cannot read {path}: {error}")
-            events += load_events(text)
-        result = digest(events, a.forge, start, end, max(a.body, 20))
+        return run(a)
     except BadInput as error:
         print(f"recap: {error}", file=sys.stderr)
         return 2
+    except Exception:
+        traceback.print_exc()
+        print("recap: internal error (exit 3) - this is not an empty window", file=sys.stderr)
+        return 3
+
+
+def run(a):
+    tz = parse_tz(a.tz)
+    if a.command == "window":
+        now = datetime.now(tz).date() if tz is not None else date.today()
+        today = parse_day(a.today, now) if a.today else now
+        result = window(a.period, today, parse_workdays(a.workdays), tz)
+        print(json.dumps(result, indent=2) if a.json else render_window(result))
+        return 0
+    start, end = parse_time(a.start), parse_time(a.end)
+    if start >= end:
+        raise BadInput("--start must be earlier than --end")
+    events = []
+    for path in a.files:
+        try:
+            if path == "-":
+                text = sys.stdin.read()
+            else:
+                with open(path, encoding="utf-8-sig", errors="replace") as handle:
+                    text = handle.read()
+        except OSError as error:
+            raise BadInput(f"cannot read {path}: {error}")
+        events += load_events(text)
+    result = digest(events, a.forge, start, end, max(a.body, 20))
     if a.json:
         print(json.dumps(jsonable(result), indent=2, ensure_ascii=False))
     else:
-        shown = tz if tz is not None else datetime.now().astimezone().tzinfo
-        print(render_feed(result, shown, end - start > timedelta(days=1)))
+        print(render_feed(result, tz, end - start > timedelta(days=1)))
     return 0 if result["totals"]["events"] else 1
 
 

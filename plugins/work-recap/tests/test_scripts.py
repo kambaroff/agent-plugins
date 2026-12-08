@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime, timedelta, timezone
@@ -369,6 +370,137 @@ class FeedInputTest(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Fixed — naïve check removed", done.stdout.decode("utf-8"))
+
+    def test_an_empty_response_is_bad_input_not_an_empty_day(self):
+        code, out, err = self.feed(self.write("events.json", ""))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("returned nothing", err)
+
+    def test_an_error_body_is_bad_input_not_an_empty_day(self):
+        code, out, err = self.feed(self.write("events.json", json.dumps({"message": "401 Unauthorized"})))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("401 Unauthorized", err)
+
+    def test_an_error_body_after_a_good_page_is_bad_input(self):
+        text = json.dumps(GITLAB) + "\n" + json.dumps({"message": "500 Internal Server Error"})
+        code, out, _ = self.feed(self.write("events.json", text))
+        self.assertEqual((code, out), (2, ""))
+
+    def test_an_empty_list_is_an_empty_window(self):
+        code, _, _ = self.feed(self.write("events.json", "[]"))
+        self.assertEqual(code, 1)
+
+    def test_an_event_of_an_unexpected_shape_is_bad_input_not_exit_1(self):
+        broken = dict(gitlab_push("2026-11-13T05:29:00Z", "feature/a", "x"), push_data="oops")
+        code, out, err = self.feed(self.write("events.json", json.dumps([broken])))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("unexpected shape", err)
+
+    def test_an_internal_error_is_exit_3(self):
+        original = recap.digest
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        recap.digest = boom
+        try:
+            code, out, err = self.feed(self.write("events.json", json.dumps(GITLAB)))
+        finally:
+            recap.digest = original
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("internal error", err)
+
+
+class ReviewFixesTest(unittest.TestCase):
+    def test_offset_minutes_above_59_are_rejected(self):
+        for bad in ("+05:60", "-03:75", "+0599"):
+            with self.assertRaises(recap.BadInput):
+                recap.parse_tz(bad)
+        self.assertEqual(recap.parse_tz("+05:59").utcoffset(None), timedelta(hours=5, minutes=59))
+
+    def test_29_02_without_a_year_is_the_last_leap_day(self):
+        self.assertEqual(recap.parse_day("29.02", date(2026, 12, 8)), date(2024, 2, 29))
+        self.assertEqual(recap.parse_day("29.02", date(2028, 3, 1)), date(2028, 2, 29))
+        self.assertEqual(recap.parse_day("29.02", date(2028, 2, 28)), date(2024, 2, 29))
+        for bad in ("31.02", "29.02.2026", "00.01"):
+            with self.assertRaises(recap.BadInput):
+                recap.parse_day(bad, date(2026, 12, 8))
+
+    def test_branch_deletion_and_a_bulk_push_are_not_pushes(self):
+        deleted = gitlab_push("2026-11-13T06:00:00Z", "feature/old", "", count=0)
+        deleted["push_data"]["action"] = "removed"
+        bulk = gitlab_push("2026-11-13T06:01:00Z", None, "", count=0)
+        bulk["push_data"]["ref_count"] = 12
+        normal = gitlab_push("2026-11-13T06:02:00Z", "feature/a", "fix: one", count=1)
+        result = recap.digest([deleted, bulk, normal], "gitlab", START, END)
+        self.assertEqual((result["totals"]["pushes"], result["totals"]["events"]), (1, 3))
+        text = recap.render_feed(result, PLUS5, False)
+        self.assertIn("  11:00 deleted branch feature/old", text)
+        self.assertIn("  11:01 pushed 12 branches at once", text)
+        self.assertNotIn("0 commits", text)
+
+    def test_comment_path_and_line_come_from_the_same_side(self):
+        renamed_removed = gitlab_note("2026-11-13T06:00:00Z", 5, "on a removed line")
+        renamed_removed["target_type"] = "DiffNote"
+        renamed_removed["note"]["position"] = {"old_path": "old.py", "new_path": "new.py",
+                                               "old_line": 7, "new_line": None}
+        renamed_added = gitlab_note("2026-11-13T06:01:00Z", 5, "on an added line")
+        renamed_added["target_type"] = "DiffNote"
+        renamed_added["note"]["position"] = {"old_path": "old.py", "new_path": "new.py",
+                                             "old_line": None, "new_line": 9}
+        text = recap.render_feed(recap.digest([renamed_removed, renamed_added], "gitlab", START, END), PLUS5, False)
+        self.assertIn("comment old.py:7 | on a removed line", text)
+        self.assertIn("comment new.py:9 | on an added line", text)
+
+    def test_github_push_in_the_current_payload_format(self):
+        push = {"type": "PushEvent", "created_at": "2026-11-13T08:00:00Z", "repo": {"name": "me/tool"},
+                "payload": {"repository_id": 1, "push_id": 2, "ref": "refs/heads/main",
+                            "head": "0123456789abcdef", "before": "fedcba9876543210"}}
+        result = recap.digest([push], "github", START, END)
+        self.assertEqual(result["totals"]["pushes"], 1)
+        self.assertIn("    08:00 main: pushed, head 0123456", recap.render_feed(result, timezone.utc, False))
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "time.tzset is POSIX only")
+class LocalZoneTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+        if time.strftime("%Z", time.localtime(1782892800)) != "CEST":
+            self.skipTest("no zone data for Europe/Berlin on this machine")
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self.saved
+        time.tzset()
+
+    def test_local_zone_follows_daylight_saving_for_each_event(self):
+        summer = gitlab_mr("2026-07-01T08:00:00Z", 1, "opened")
+        winter = gitlab_mr("2026-12-01T08:00:00Z", 2, "opened")
+        start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 31, tzinfo=timezone.utc)
+        text = recap.render_feed(recap.digest([summer, winter], "gitlab", start, end), None, True)
+        self.assertIn("    07-01 10:00 opened", text)
+        self.assertIn("    12-01 09:00 opened", text)
+
+    def test_main_without_tz_prints_in_the_local_zone(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "events.json"
+        path.write_text(json.dumps([gitlab_mr("2026-07-01T08:00:00Z", 1, "opened")]), encoding="utf-8")
+        code, out, _ = run_main("feed", "--forge", "gitlab", "--start", "2026-06-30T22:00:00Z",
+                                "--end", "2026-07-01T22:00:00Z", str(path))
+        self.assertEqual(code, 0)
+        self.assertIn("    10:00 opened", out)
+
+    def test_local_window_uses_the_offset_of_that_day(self):
+        summer = recap.window("2026-07-01", date(2026, 12, 8), WORKWEEK, None)
+        winter = recap.window("2026-12-01", date(2026, 12, 8), WORKWEEK, None)
+        self.assertEqual((summer["tz"], summer["start_utc"]), ("+02:00", "2026-06-30T22:00:00Z"))
+        self.assertEqual((winter["tz"], winter["start_utc"]), ("+01:00", "2026-11-30T23:00:00Z"))
 
 
 if __name__ == "__main__":

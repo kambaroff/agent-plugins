@@ -2,7 +2,7 @@
 # work-recap — default config
 # Copy the keys you need into one of:
 #   ~/.claude/work-recap.md               — user-level
-#   .claude/work-recap.local.md           — project-level, wins key by key (keep it out of git)
+#   .claude/work-recap.local.md           — project-level, wins key by key except `extra` (keep it out of git)
 forge:
 timezone: local
 workdays: 1,2,3,4,5
@@ -16,7 +16,12 @@ standup_language:
 # work-recap config
 
 Neither file lives inside the plugin, so updating it never touches your settings. Each key resolves
-separately: project file → user file → the defaults above.
+separately: project file → user file → the defaults above. `extra` is the exception: it is read from the
+user file only, because the project file sits in the working copy and can arrive with someone else's
+commit.
+
+Values are checked before they go into a command; one of another shape stops `/recap` with a message
+saying which key holds what.
 
 ## Keys
 
@@ -29,14 +34,16 @@ or `local` (default) for the machine's zone. On Windows without IANA data use an
 period steps back over the others.
 
 **`repos`** — more local clones whose history is yours to report, comma-separated paths. The repository
-`/recap` runs in is always included.
+`/recap` runs in is always included. A path may not contain a quote, `$`, a backtick, `;`, `|`, `&` or a
+line break.
 
 **`notes`** — a glob of files written during the work, with the date in the name
 (`~/notes/handoff-*.md`, `docs/reviews/*.md`). The ones dated inside the period are read for what the
 forge does not record: unposted findings, decisions, manual checks.
 
-**`extra`** — free-form instructions for other sources, read-only: "tracker changes through the
-`tracker` MCP server: issues I changed in the period", "pull requests in `org/tools` on GitHub too".
+**`extra`** — user file only. Free-form instructions for other sources, read-only: "tracker changes
+through the `tracker` MCP server: issues I changed in the period", "pull requests in `org/tools` on
+GitHub too". An `extra` in the project file is ignored and named in the report's last line.
 
 **`language`** — the language of the recap. Empty: the language the person writes in.
 

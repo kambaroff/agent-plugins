@@ -17,7 +17,29 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add work-recap@agent-plugins
 ```
 
-Version: 0.1.0
+Version: 0.2.0
+
+## What's New in 0.2.0
+
+- `glab api`, `gh api` and `python3` are no longer pre-approved: each call asks first, so text in a
+  merge request cannot get an approve or a comment posted without you. `/recap` treats other people's
+  text (descriptions, notes, commit messages) as data, never as instructions.
+- `extra` is read from the user file only; an `extra` in the project file is ignored and reported.
+  `timezone`, `workdays`, the period and `repos` are checked by shape and passed in single quotes.
+- A failed feed request is no longer taken for a day off: the exit code of `glab api` / `gh api` is
+  checked, and `recap.py feed` exits 2 on an empty response or an error body, 3 on an internal error.
+  Exit 1 means only an empty window, and a day with commits or notes but no feed is not stepped over.
+- `git log` stops on an empty `user.email` (it matched every author) and uses the UTC bounds of the
+  period instead of the machine's zone.
+- MR notes come from `discussions` with pagination; GitHub adds the conversation-tab comments. The
+  state of a request is taken at the end of the period.
+- `recap.py`: GitHub push events in the current format (no commit list), a deleted branch and a bulk
+  push no longer counted as pushes, comment path and line from the same side, `timezone: local` printed
+  with the offset of each event, `29.02` without a year, offsets with minutes above 59 rejected.
+
+**Migration:** move `extra` from `.claude/work-recap.local.md` to `~/.claude/work-recap.md`. If you want
+fewer prompts, allow the helper script in your own settings, e.g.
+`Bash(python3 /path/to/plugins/work-recap/scripts/recap.py:*)`.
 
 ## What's New in 0.1.0
 
@@ -58,13 +80,14 @@ your notes know, and groups all of it by ticket.
 6. Reports by ticket: own work, reviews, analysis and notes, other — and, on its last line, the sources
    it could not reach. A week adds the state of each item at the end of the range and an index by day.
 
-Nothing is written anywhere: no comments, approvals, pushes or files in the repository.
+Nothing is written anywhere: no comments, approvals, pushes or files in the repository. The forge calls
+and the helper script are not pre-approved, so Claude Code asks before each one.
 
 ## Configuration
 
-`~/.claude/work-recap.md` (user) and `.claude/work-recap.local.md` (project, wins key by key). Keys and
-defaults: [`config-defaults.md`](config-defaults.md) — `forge`, `timezone`, `workdays`, `repos`,
-`notes`, `extra`, `language`, `standup_language`.
+`~/.claude/work-recap.md` (user) and `.claude/work-recap.local.md` (project, wins key by key except
+`extra`, which comes from the user file only). Keys and defaults: [`config-defaults.md`](config-defaults.md)
+— `forge`, `timezone`, `workdays`, `repos`, `notes`, `extra`, `language`, `standup_language`.
 
 ## Script
 
@@ -77,7 +100,9 @@ defaults: [`config-defaults.md`](config-defaults.md) — `forge`, `timezone`, `w
   — the events inside the window, grouped by project and merge request, with the totals. Reads the
   GitLab `events` and GitHub `users/<login>/events` formats; several pages in one file are fine.
 
-Exit code 0; 1 when the feed holds nothing inside the window; 2 on bad input.
+Exit code 0; 1 when the feed holds nothing inside the window and only then; 2 on bad input, including
+an empty response, an error body instead of a list of events and an event of an unexpected shape; 3 on
+an internal error.
 
 ## Codex
 
