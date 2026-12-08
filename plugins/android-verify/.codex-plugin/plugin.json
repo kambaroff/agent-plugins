@@ -6,6 +6,7 @@
     "name": "kambaroff"
   },
   "skills": "./skills/",
+  "commands": [],
   "interface": {
     "displayName": "Android Verify",
     "shortDescription": "Verify Android changes on an emulator or device over plain adb — build identity ",
