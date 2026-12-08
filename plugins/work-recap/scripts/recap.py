@@ -165,6 +165,7 @@ def window(arg, today, workdays, tz):
         "tz": offset_label(first, tz),
         "start_utc": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "end_utc": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "last_second_utc": (end - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "feed_after": (start.date() - timedelta(days=1)).isoformat(),
         "feed_before": (end.date() + timedelta(days=1)).isoformat(),
     }
@@ -219,7 +220,11 @@ def load_events(text):
             raise BadInput(f"not JSON: {error}")
         values += 1
         if isinstance(value, list):
-            events += [item for item in value if isinstance(item, dict)]
+            for item in value:
+                if not isinstance(item, dict) or not item.get("created_at"):
+                    shown = first_line(json.dumps(item, ensure_ascii=False), 120)
+                    raise BadInput(f"not an event in the list: {shown}")
+            events += value
         elif isinstance(value, dict) and value.get("created_at"):
             events.append(value)
         else:
@@ -359,6 +364,7 @@ def digest(events, forge, start, end, cap=160):
         try:
             record = convert(e, cap)
         except (AttributeError, TypeError, KeyError, IndexError) as error:
+            traceback.print_exc()
             shown = first_line(json.dumps(e, ensure_ascii=False), 120)
             raise BadInput(f"an event of an unexpected shape ({type(error).__name__}): {shown}")
         if start <= record["when"] < end:

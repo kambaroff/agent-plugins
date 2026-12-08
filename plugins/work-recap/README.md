@@ -17,7 +17,20 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add work-recap@agent-plugins
 ```
 
-Version: 0.2.0
+Version: 0.2.1
+
+## What's New in 0.2.1
+
+- `git log`, `cat` and `mkdir` are no longer pre-approved either: `git log --output=<file>` writes any
+  file, and `cat` reads any token. What stays pre-approved: `git config --get user.email`,
+  `git remote get-url`, `ls`, `mktemp`, `date`, Read / Glob / Grep. The config is read with Read.
+- An error inside a JSON array (`[{"message": "401 Unauthorized"}]`, `[null]`) is bad input (exit 2),
+  not an empty day. A malformed event prints its traceback before exit 2.
+- A source that was skipped or failed in Steps 4–5 does not count as empty, so the day is not stepped
+  over. The email goes into `git log` in double quotes (an apostrophe works) and is checked first.
+- `recap.py window` adds `last_second_utc` for `git log --until`, which includes its bound.
+- The state of a request at the end of the period comes from its state events, not from
+  `merged_at` / `closed_at`; standalone comments in `discussions` are not counted as threads.
 
 ## What's New in 0.2.0
 
@@ -80,8 +93,9 @@ your notes know, and groups all of it by ticket.
 6. Reports by ticket: own work, reviews, analysis and notes, other — and, on its last line, the sources
    it could not reach. A week adds the state of each item at the end of the range and an index by day.
 
-Nothing is written anywhere: no comments, approvals, pushes or files in the repository. The forge calls
-and the helper script are not pre-approved, so Claude Code asks before each one.
+Nothing is written anywhere: no comments, approvals, pushes or files in the repository. Pre-approved
+are only `git config --get user.email`, `git remote get-url`, `ls`, `mktemp`, `date` and the Read / Glob /
+Grep tools; the forge calls, `git log` and the helper script ask before each run.
 
 ## Configuration
 
@@ -94,15 +108,15 @@ and the helper script are not pre-approved, so Claude Code asks before each one.
 `scripts/recap.py` has two subcommands, both covered by `tests/test_scripts.py`:
 
 - `recap.py window [<period>] [--tz <zone>] [--workdays <1,2,..>] [--today <date>] [--json]` — the
-  period in local dates, its bounds in UTC and the dates to ask the feed for. `<zone>` is an IANA name,
-  an offset (`+05:00`) or `local`.
+  period in local dates, its bounds in UTC (plus `last_second_utc` for `git log --until`) and the dates
+  to ask the feed for. `<zone>` is an IANA name, an offset (`+05:00`) or `local`.
 - `recap.py feed --forge <gitlab|github> --start <utc> --end <utc> [--tz <zone>] [--body <n>] [--json] <events.json>…`
   — the events inside the window, grouped by project and merge request, with the totals. Reads the
   GitLab `events` and GitHub `users/<login>/events` formats; several pages in one file are fine.
 
 Exit code 0; 1 when the feed holds nothing inside the window and only then; 2 on bad input, including
-an empty response, an error body instead of a list of events and an event of an unexpected shape; 3 on
-an internal error.
+an empty response, an error body instead of a list of events (also inside the list) and an event of an
+unexpected shape; 3 on an internal error.
 
 ## Codex
 

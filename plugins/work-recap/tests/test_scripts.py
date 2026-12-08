@@ -92,6 +92,7 @@ class WindowTest(unittest.TestCase):
         w = recap.window(None, date(2026, 11, 16), WORKWEEK, PLUS5)
         self.assertEqual(w["label"], "Fri 13.11.2026")
         self.assertEqual((w["start_utc"], w["end_utc"]), ("2026-11-12T19:00:00Z", "2026-11-13T19:00:00Z"))
+        self.assertEqual(w["last_second_utc"], "2026-11-13T18:59:59Z")
         self.assertEqual((w["feed_after"], w["feed_before"]), ("2026-11-11", "2026-11-14"))
         self.assertEqual(w["tz"], "+05:00")
 
@@ -395,6 +396,13 @@ class FeedInputTest(unittest.TestCase):
         code, out, err = self.feed(self.write("events.json", json.dumps([broken])))
         self.assertEqual((code, out), (2, ""))
         self.assertIn("unexpected shape", err)
+        self.assertIn("Traceback", err)
+
+    def test_an_error_inside_the_list_is_bad_input_not_an_empty_day(self):
+        for page in ([{"message": "401 Unauthorized"}], [None], ["error"], GITLAB[:2] + [{"message": "502"}]):
+            code, out, err = self.feed(self.write("events.json", json.dumps(page)))
+            self.assertEqual((code, out), (2, ""), page)
+            self.assertIn("not an event in the list", err)
 
     def test_an_internal_error_is_exit_3(self):
         original = recap.digest
@@ -464,17 +472,18 @@ class ReviewFixesTest(unittest.TestCase):
 @unittest.skipUnless(hasattr(time, "tzset"), "time.tzset is POSIX only")
 class LocalZoneTest(unittest.TestCase):
     def setUp(self):
-        self.saved = os.environ.get("TZ")
+        self.addCleanup(self.restore_tz, os.environ.get("TZ"))
         os.environ["TZ"] = "Europe/Berlin"
         time.tzset()
         if time.strftime("%Z", time.localtime(1782892800)) != "CEST":
             self.skipTest("no zone data for Europe/Berlin on this machine")
 
-    def tearDown(self):
-        if self.saved is None:
+    @staticmethod
+    def restore_tz(saved):
+        if saved is None:
             os.environ.pop("TZ", None)
         else:
-            os.environ["TZ"] = self.saved
+            os.environ["TZ"] = saved
         time.tzset()
 
     def test_local_zone_follows_daylight_saving_for_each_event(self):
@@ -486,15 +495,17 @@ class LocalZoneTest(unittest.TestCase):
         self.assertIn("    07-01 10:00 opened", text)
         self.assertIn("    12-01 09:00 opened", text)
 
-    def test_main_without_tz_prints_in_the_local_zone(self):
+    def test_main_without_tz_prints_each_event_with_its_own_offset(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "events.json"
-        path.write_text(json.dumps([gitlab_mr("2026-07-01T08:00:00Z", 1, "opened")]), encoding="utf-8")
-        code, out, _ = run_main("feed", "--forge", "gitlab", "--start", "2026-06-30T22:00:00Z",
-                                "--end", "2026-07-01T22:00:00Z", str(path))
+        events = [gitlab_mr("2026-07-01T08:00:00Z", 1, "opened"), gitlab_mr("2026-12-01T08:00:00Z", 2, "opened")]
+        path.write_text(json.dumps(events), encoding="utf-8")
+        code, out, _ = run_main("feed", "--forge", "gitlab", "--start", "2026-06-01T00:00:00Z",
+                                "--end", "2026-12-31T00:00:00Z", str(path))
         self.assertEqual(code, 0)
-        self.assertIn("    10:00 opened", out)
+        self.assertIn("    07-01 10:00 opened", out)
+        self.assertIn("    12-01 09:00 opened", out)
 
     def test_local_window_uses_the_offset_of_that_day(self):
         summer = recap.window("2026-07-01", date(2026, 12, 8), WORKWEEK, None)
