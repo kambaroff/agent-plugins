@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -129,17 +130,26 @@ LIST_DUMP = screen("More", "More", "More about delivery")
 
 
 class FakeDevice:
-    def __init__(self, screens, failing=(), left_over=None):
+    def __init__(self, screens, failing=(), left_over=None, rm_failing=()):
         self.screens = list(screens)
         self.failing = set(failing)
+        self.rm_failing = set(rm_failing)
         self.file = left_over
         self.dumps = 0
+        self.rms = 0
         self.calls = []
+        self.timeouts = []
 
-    def __call__(self, serial, *args):
-        self.calls.append(args[:3])
+    def __call__(self, serial, *args, timeout=None):
+        self.calls.append(args)
+        self.timeouts.append(timeout)
         if args[:2] == ("shell", "rm"):
-            self.file = None
+            attempt = self.rms
+            self.rms += 1
+            if attempt in self.rm_failing:
+                return subprocess.CompletedProcess(args, 1, "", "rm: /sdcard/ui.xml: Read-only file system\n")
+            if args == ("shell", "rm", "-f", "/sdcard/ui.xml"):
+                self.file = None
         elif args[:3] == ("shell", "uiautomator", "dump"):
             attempt = self.dumps
             self.dumps += 1
@@ -170,6 +180,7 @@ class Clock:
 class UiDumpTest(unittest.TestCase):
     def setUp(self):
         self.module = load("ui-dump")
+        self.real_adb = self.module.adb
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name) / "ui-3.xml"
         self.clock = Clock()
@@ -187,19 +198,22 @@ class UiDumpTest(unittest.TestCase):
         return code, out.getvalue()
 
     def test_failed_dump_never_brings_back_the_previous_screen(self):
+        self.out.write_text(screen("Screen of an earlier step"), encoding="utf-8")
         device = FakeDevice([screen("Next screen")], failing={0, 1, 2}, left_over=screen("Previous screen"))
         code, _ = self.run_main(device)
         self.assertEqual(code, 2)
+        self.assertEqual(device.dumps, 3)
         self.assertFalse(self.out.exists())
         self.assertIn("could not get idle state", self.stderr)
+        self.assertIn("failed to stat remote object", self.stderr)
 
     def test_old_dump_is_deleted_before_every_dump(self):
         device = FakeDevice([screen("A")], failing={0})
         self.run_main(device)
-        dumps = [i for i, call in enumerate(device.calls) if call == ("shell", "uiautomator", "dump")]
+        dumps = [i for i, call in enumerate(device.calls) if call[:3] == ("shell", "uiautomator", "dump")]
         self.assertEqual(len(dumps), 2)
         for i in dumps:
-            self.assertEqual(device.calls[i - 1][:2], ("shell", "rm"))
+            self.assertEqual(device.calls[i - 1], ("shell", "rm", "-f", "/sdcard/ui.xml"))
 
     def test_a_failed_dump_is_retried(self):
         device = FakeDevice([screen("Ready")], failing={0})
@@ -207,6 +221,23 @@ class UiDumpTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Ready", self.out.read_text(encoding="utf-8"))
         self.assertEqual(device.dumps, 2)
+        self.assertEqual(set(device.timeouts), {30.0})
+
+    def test_a_failed_rm_fails_the_attempt(self):
+        device = FakeDevice([screen("Ready")], left_over=screen("Previous screen"), rm_failing={0})
+        code, _ = self.run_main(device)
+        self.assertEqual(code, 0)
+        self.assertEqual((device.rms, device.dumps), (2, 1))
+        self.assertIn("Ready", self.out.read_text(encoding="utf-8"))
+
+    def test_rm_failing_every_time_names_the_step(self):
+        device = FakeDevice([screen("Ready")], left_over=screen("Previous screen"), rm_failing={0, 1, 2})
+        code, _ = self.run_main(device)
+        self.assertEqual(code, 2)
+        self.assertEqual(device.dumps, 0)
+        self.assertFalse(self.out.exists())
+        self.assertIn("rm of the old dump", self.stderr)
+        self.assertIn("Read-only file system", self.stderr)
 
     def test_until_waits_for_the_node_and_prints_it(self):
         device = FakeDevice([screen("Loading"), screen("Loading"), screen("Transfer sent", "Done")])
@@ -216,18 +247,92 @@ class UiDumpTest(unittest.TestCase):
         self.assertIn('text="Done"', out)
         self.assertEqual(self.clock.sleeps, [1, 1])
 
+    def test_until_treats_a_failed_dump_as_not_yet(self):
+        device = FakeDevice([screen("Loading"), screen("Loading"), screen("Done")], failing={0, 1})
+        code, out = self.run_main(device, "--until", "done", "--timeout", "10")
+        self.assertEqual(code, 0)
+        self.assertEqual(device.dumps, 3)
+        self.assertIn('text="Done"', out)
+
+    def test_gone_treats_a_failed_dump_as_not_yet(self):
+        device = FakeDevice([screen("Loading"), screen("Amount")], failing={0})
+        code, _ = self.run_main(device, "--gone", "loading", "--timeout", "10")
+        self.assertEqual(code, 0)
+        self.assertEqual(device.dumps, 2)
+
     def test_until_times_out_and_keeps_the_last_dump(self):
         device = FakeDevice([screen("Loading")])
         code, _ = self.run_main(device, "--until", "Done", "--timeout", "3")
         self.assertEqual(code, 1)
+        self.assertEqual(device.dumps, 3)
         self.assertIn("did not appear", self.stderr)
         self.assertIn("Loading", self.out.read_text(encoding="utf-8"))
+
+    def test_last_good_dump_stays_when_later_attempts_fail(self):
+        device = FakeDevice([screen("Loading")], failing={1, 2})
+        code, _ = self.run_main(device, "--until", "Done", "--timeout", "3")
+        self.assertEqual(code, 1)
+        self.assertIn("Loading", self.out.read_text(encoding="utf-8"))
+        self.assertIn("the last attempt failed", self.stderr)
+
+    def test_until_with_no_dump_at_all_exits_2_at_the_timeout(self):
+        device = FakeDevice([screen("Done")], failing=set(range(100)))
+        code, _ = self.run_main(device, "--until", "Done", "--timeout", "3")
+        self.assertEqual(code, 2)
+        self.assertEqual(device.dumps, 3)
+        self.assertEqual(self.clock.now, 3)
+        self.assertIn("no dump from the device within 3s", self.stderr)
 
     def test_gone_waits_for_the_loader_to_disappear(self):
         device = FakeDevice([screen("Loading"), screen("Amount")])
         code, _ = self.run_main(device, "--gone", "loading")
         self.assertEqual(code, 0)
         self.assertEqual(device.dumps, 2)
+
+    def test_gone_times_out_while_the_loader_stays(self):
+        device = FakeDevice([screen("Loading")])
+        code, _ = self.run_main(device, "--gone", "loading", "--timeout", "3")
+        self.assertEqual(code, 1)
+        self.assertEqual(device.dumps, 3)
+        self.assertIn("is still on screen", self.stderr)
+
+    def test_exact_applies_to_until(self):
+        device = FakeDevice([screen("More about delivery"), screen("More")])
+        code, out = self.run_main(device, "--until", "more", "--exact", "--timeout", "5")
+        self.assertEqual(code, 0)
+        self.assertEqual(device.dumps, 2)
+        self.assertIn('text="More"', out)
+        self.assertNotIn("delivery", out)
+
+    def test_unreadable_dump_exits_2(self):
+        device = FakeDevice(["<hierarchy><node"])
+        code, _ = self.run_main(device, "--until", "Done")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", self.stderr)
+
+    def test_pause_and_adb_calls_never_run_past_the_deadline(self):
+        device = FakeDevice([screen("Loading")])
+        code, _ = self.run_main(device, "--until", "Done", "--timeout", "2.5")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.clock.sleeps, [1, 1, 0.5])
+        self.assertEqual(device.dumps, 3)
+        self.assertEqual(device.timeouts, [2.5] * 3 + [1.5] * 3 + [1.0] * 3)
+
+    def test_missing_adb_exits_2_without_a_traceback(self):
+        with mock.patch.object(self.module.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "adb")):
+            code, _ = self.run_main(self.real_adb)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot run adb", self.stderr)
+
+    def test_an_adb_call_that_hangs_is_cut_and_fails_the_attempt(self):
+        def hang(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with mock.patch.object(self.module.subprocess, "run", side_effect=hang) as run:
+            code, _ = self.run_main(self.real_adb, "--until", "Done", "--timeout", "5")
+        self.assertEqual(code, 2)
+        self.assertEqual(run.call_args_list[0].kwargs["timeout"], 5)
+        self.assertIn("timed out after", self.stderr)
 
 
 FAILED_LOG = """> Task :app:compileDebugKotlin FAILED
@@ -253,6 +358,15 @@ com.example.FooTest > returns empty list when nothing stored FAILED
 > Task :core:testDebugUnitTest FAILED
 
 BUILD FAILED in 40s
+"""
+
+
+JAVA_LOG = """> Task :legacy:compileDebugJavaWithJavac FAILED
+C:\\Users\\Dev\\My Projects\\legacy\\src\\main\\java\\com\\example\\Bar.java:17: error: cannot find symbol
+        baz();
+        ^
+
+BUILD FAILED in 8s
 """
 
 
@@ -304,6 +418,24 @@ class GradleSummaryTest(unittest.TestCase):
     def test_last_result_wins_in_an_appended_log(self):
         code, _ = self.run_main(FAILED_LOG + "\nBUILD SUCCESSFUL in 9s\n")
         self.assertEqual(code, 0)
+
+    def test_java_error_with_spaces_in_the_path(self):
+        code, out = self.run_main(JAVA_LOG)
+        self.assertEqual(code, 1)
+        self.assertIn("My Projects\\legacy\\src\\main\\java\\com\\example\\Bar.java:17: error: cannot find symbol", out)
+
+    def test_compiler_errors_keep_the_order_of_the_log(self):
+        log = "e: file:///a/A.kt:1:1 first\n/src/B.java:2: error: second\ne: file:///a/C.kt:3:1 third\nBUILD FAILED in 1s\n"
+        _, out = self.run_main(log)
+        self.assertLess(out.index("first"), out.index("second"))
+        self.assertLess(out.index("second"), out.index("third"))
+
+    def test_unreadable_log_exits_2(self):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.module.main([str(Path(self.tmp.name) / "missing.log")])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err.getvalue())
 
 
 if __name__ == "__main__":

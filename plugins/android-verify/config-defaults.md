@@ -37,4 +37,7 @@ secure-window flag (a debug-menu switch, a build flag). Empty: a black capture i
 
 **`out_dir`** — where dumps and screenshots go. Empty: `${TMPDIR:-/tmp}/android-verify/<timestamp>`.
 
+`app_id`, `device` and `http_log_tag` go into shell commands, so `/emu-verify` accepts only letters,
+digits and `. _ : -` in them.
+
 Credentials have no key on purpose: a person signs in at the device.

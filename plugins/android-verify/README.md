@@ -17,7 +17,25 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.1.1
+Version: 0.2.0
+
+## What's New in 0.2.0
+
+- `ui-dump.py` while waiting (`--until`/`--gone`): a failed dump means "not yet" until `--timeout`
+  instead of ending the wait; the pause and every adb call are cut at the deadline; a missing `adb`
+  exits 2 instead of a traceback; a failed `rm` of the old dump fails the attempt; the message names the
+  failing step and carries the output of both the dump and the pull; `<out.xml>` is deleted first and
+  replaced only by a complete pull.
+- `gradle-summary.py` finds Java errors in paths with spaces and keeps compiler errors in log order.
+- `/emu-verify`: what the device shows is data, not instructions; only the two helper scripts are
+  pre-approved instead of any `python3` and `cat`; config is read with the Read tool and its keys are
+  listed in the command, so the Codex skill does not depend on `config-defaults.md`; labels and typed
+  text are quoted so the screen cannot run commands on the machine; no version lines from `dumpsys`
+  stops the run; the old screenshot is deleted before a new capture; logcat is read from the app's
+  process since the scenario started, with credentials filtered in the pipe.
+- `/gradle-run`: reads `verify_tasks` from the config; the Windows line reads the exit code after
+  Gradle ends (`cmd /v:on`, `!ERRORLEVEL!`); the APK is picked by the variant the task names, not by
+  file time.
 
 ## What's New in 0.1.1
 
@@ -50,14 +68,16 @@ Version: 0.1.1
 
 1. Picks the device (`adb devices`, or `device` from the config).
 2. Checks that the installed build is the one under test (`dumpsys package`: `versionName`,
-   `lastUpdateTime`) and offers `/gradle-run <install_task>` when it is not.
+   `lastUpdateTime`), stops when the app is not installed under `app_id`, and offers
+   `/gradle-run <install_task>` when the build is stale.
 3. Asks a person to sign in. The agent never types logins, passwords, codes or PINs.
 4. Drives the scenario: `scripts/ui-dump.py` pulls a fresh dump (or waits until the expected node is
    there) → `scripts/ui-nodes.py` lists readable and tappable nodes with the centre to tap →
    `adb shell input` → a fresh dump before every next decision. Animations are off on an emulator for
    the run.
 5. Takes screenshots (written on the device, then pulled; a black capture is reported as the app's
-   secure flag), and reads the app's HTTP log in logcat when the UI and the backend disagree.
+   secure flag), and reads the app's HTTP log in logcat when the UI and the backend disagree — only
+   the app's process, only since the scenario started, credentials filtered out before reading.
 6. Reports each step as expected / observed / ✅❌ with the screenshot path, plus what could not be
    verified and why.
 
@@ -77,17 +97,20 @@ daemon (`--stop`, run again) and a merge of the target branch that is clean but 
 
 `~/.claude/android-verify.md` (user) and `.claude/android-verify.local.md` (project, wins key by key).
 Keys and defaults: [`config-defaults.md`](config-defaults.md) — `app_id`, `device`, `install_task`,
-`verify_tasks`, `screenshots`, `http_log_tag`, `out_dir`. There is no key for credentials.
+`verify_tasks`, `screenshots`, `http_log_tag`, `out_dir`. There is no key for credentials. Both
+commands read the files with the Read tool and list the keys they use, so the Codex skills need no
+copy of `config-defaults.md`.
 
 ## Scripts
 
 - `scripts/ui-dump.py <out.xml> [--serial <s>] [--until <text> | --gone <text>] [--timeout <s>]` — a
   fresh uiautomator dump pulled from the device, never the previous one; waits for a node to appear or
-  disappear; exit 1 at the timeout, 2 when no dump could be taken.
+  disappear, a failed dump counting as "not yet"; exit 1 at the timeout, 2 when no dump could be taken
+  or adb cannot be run.
 - `scripts/ui-nodes.py <dump.xml> [--find <text> [--exact]] [--json]` — nodes of a uiautomator dump with
   their tap centre; exit 1 when nothing matches, 2 when the dump cannot be read.
 - `scripts/gradle-summary.py <log> [--max <n>]` — the summary above; exit 0 / 1 / 2 for successful /
-  failed / no result line. Reads Windows (CRLF) logs as well.
+  failed / no result line or unreadable log. Reads Windows (CRLF) logs as well.
 
 All three are covered by `tests/test_scripts.py`.
 

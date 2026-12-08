@@ -17,8 +17,7 @@ import sys
 
 RESULT = re.compile(r"^BUILD (SUCCESSFUL|FAILED)\b.*$", re.M)
 FAILED_TASK = re.compile(r"^> Task (\S+) FAILED$", re.M)
-KOTLIN_ERROR = re.compile(r"^e: .+$", re.M)
-JAVA_ERROR = re.compile(r"^\S+\.java:\d+: error: .+$", re.M)
+COMPILER_ERROR = re.compile(r"^(?:e: .+|.+\.java:\d+: error: .+)$", re.M)
 FAILED_TEST = re.compile(r"^(\S.*) > (.+) FAILED$", re.M)
 
 
@@ -40,7 +39,7 @@ def summarize(text, cap=20):
         "result_line": last.group(0) if last else None,
         "failed_tasks": FAILED_TASK.findall(text)[:cap],
         "what_went_wrong": what_went_wrong(text)[:cap],
-        "compiler_errors": (KOTLIN_ERROR.findall(text) + JAVA_ERROR.findall(text))[:cap],
+        "compiler_errors": COMPILER_ERROR.findall(text)[:cap],
         "failed_tests": tests[:cap],
     }
 
