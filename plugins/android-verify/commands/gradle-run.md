@@ -1,7 +1,7 @@
 ---
 description: "Run Gradle tasks with the output in a log file: the agent reads the result, the failed tasks and the first errors instead of thousands of lines."
 argument-hint: "<tasks…> [--log <path>]"
-allowed-tools: Bash(./gradlew:*), Bash(gradlew:*), Bash(gradlew.bat:*), Bash(cmd:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gradle-summary.py:*), Bash(tail:*), Bash(mkdir:*), Bash(date:*), Bash(find:*), Bash(ls:*), Read
+allowed-tools: Bash(./gradlew:*), Bash(gradlew:*), Bash(gradlew.bat:*), Bash(cmd:*), Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/gradle-summary.py":*), Bash(tail:*), Bash(mkdir:*), Bash(date:*), Bash(find:*), Bash(ls:*), Read
 ---
 
 # Gradle, read through its log
@@ -47,8 +47,11 @@ poll — still with the redirect.
 ## Step 2 — Read the summary
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gradle-summary.py "<log>"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/gradle-summary.py" "<log>"
 ```
+
+The script path stays in double quotes as written: the plugin directory can have a space in it, and the
+pre-approved rule names the quoted form.
 
 It prints the `BUILD …` line, failed tasks, compiler errors, failed tests and the "What went wrong"
 blocks. Exit code 0 = successful, 1 = failed, 2 = no result line yet or the log cannot be read. Trust

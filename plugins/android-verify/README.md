@@ -17,7 +17,25 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.0
+Version: 0.2.1
+
+## What's New in 0.2.1
+
+- `/emu-verify` Step 6: the HTTP log goes through the new `scripts/log-mask.py` instead of
+  `grep -v`. Every line stays, credential values become `***` (headers, JSON fields and `name=value`
+  pairs named like a credential, `code` in a query string, JWTs, long random-looking strings, runs of
+  12+ digits), so `invalid_token`, a `401` or a request to `/token` is no longer cut out. The masking is
+  described as what it is — by name and by shape — the rule to drop credentials and personal data from
+  quotes is back, and an empty log is said to prove nothing.
+- `/emu-verify` Step 4: the device time is read with `adb shell "date '…'"`; with one layer of quotes
+  the device got the format as two arguments and `date` failed, so the log had no start time.
+- The helper scripts are called as `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/…"`, quoted, so a plugin
+  directory with a space in it works; the pre-approved rules name the quoted form.
+- `ui-dump.py`: a dump that exits non-zero, a dump cut at its timeout included, fails the attempt before
+  the pull, so a half-written file from the device is never read as a screen.
+
+**Migration:** a permission you added yourself for the unquoted `python3 <plugin>/scripts/…` form no
+longer matches; allow the quoted form or answer the prompt.
 
 ## What's New in 0.2.0
 
@@ -77,7 +95,7 @@ Version: 0.2.0
    the run.
 5. Takes screenshots (written on the device, then pulled; a black capture is reported as the app's
    secure flag), and reads the app's HTTP log in logcat when the UI and the backend disagree — only
-   the app's process, only since the scenario started, credentials filtered out before reading.
+   the app's process, only since the scenario started, credential values masked by `log-mask.py`.
 6. Reports each step as expected / observed / ✅❌ with the screenshot path, plus what could not be
    verified and why.
 
@@ -111,8 +129,10 @@ copy of `config-defaults.md`.
   their tap centre; exit 1 when nothing matches, 2 when the dump cannot be read.
 - `scripts/gradle-summary.py <log> [--max <n>]` — the summary above; exit 0 / 1 / 2 for successful /
   failed / no result line or unreadable log. Reads Windows (CRLF) logs as well.
+- `scripts/log-mask.py` — reads a log on stdin and writes every line back with credential values
+  replaced by `***`, by name and by shape; not a guarantee that nothing sensitive is left.
 
-All three are covered by `tests/test_scripts.py`.
+All four are covered by `tests/test_scripts.py`.
 
 ## Codex
 

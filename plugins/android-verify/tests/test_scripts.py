@@ -130,13 +130,16 @@ LIST_DUMP = screen("More", "More", "More about delivery")
 
 
 class FakeDevice:
-    def __init__(self, screens, failing=(), left_over=None, rm_failing=()):
+    def __init__(self, screens, failing=(), left_over=None, rm_failing=(), cut_dumps=(), broken_pulls=()):
         self.screens = list(screens)
         self.failing = set(failing)
         self.rm_failing = set(rm_failing)
+        self.cut_dumps = set(cut_dumps)
+        self.broken_pulls = set(broken_pulls)
         self.file = left_over
         self.dumps = 0
         self.rms = 0
+        self.pulls = 0
         self.calls = []
         self.timeouts = []
 
@@ -153,13 +156,22 @@ class FakeDevice:
         elif args[:3] == ("shell", "uiautomator", "dump"):
             attempt = self.dumps
             self.dumps += 1
+            if attempt in self.cut_dumps:
+                screen_xml = self.screens[min(attempt, len(self.screens) - 1)]
+                self.file = screen_xml[: len(screen_xml) // 2]
+                return subprocess.CompletedProcess(args, 124, "", "adb shell uiautomator timed out after 1s")
             if attempt not in self.failing:
                 self.file = self.screens[min(attempt, len(self.screens) - 1)]
                 return subprocess.CompletedProcess(args, 0, "UI hierchary dumped to: /sdcard/ui.xml\n", "")
             return subprocess.CompletedProcess(args, 0, "ERROR: could not get idle state.\n", "")
         elif args[0] == "pull":
+            attempt = self.pulls
+            self.pulls += 1
             if self.file is None:
                 return subprocess.CompletedProcess(args, 1, "", "adb: error: failed to stat remote object\n")
+            if attempt in self.broken_pulls:
+                Path(args[2]).write_text(self.file[: len(self.file) // 2], encoding="utf-8")
+                return subprocess.CompletedProcess(args, 1, "", "adb: error: connection reset\n")
             Path(args[2]).write_text(self.file, encoding="utf-8")
         return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -318,6 +330,44 @@ class UiDumpTest(unittest.TestCase):
         self.assertEqual(device.dumps, 3)
         self.assertEqual(device.timeouts, [2.5] * 3 + [1.5] * 3 + [1.0] * 3)
 
+    def test_a_pull_that_fails_halfway_leaves_no_file(self):
+        device = FakeDevice([screen("Ready")], broken_pulls={0, 1, 2})
+        code, _ = self.run_main(device)
+        self.assertEqual(code, 2)
+        self.assertEqual(device.pulls, 3)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(list(self.out.parent.iterdir()), [])
+        self.assertIn("connection reset", self.stderr)
+
+    def test_a_pull_that_fails_halfway_is_retried(self):
+        device = FakeDevice([screen("Ready")], broken_pulls={0})
+        code, _ = self.run_main(device)
+        self.assertEqual(code, 0)
+        self.assertEqual(device.pulls, 2)
+        self.assertIn("</hierarchy>", self.out.read_text(encoding="utf-8"))
+        self.assertEqual(list(self.out.parent.iterdir()), [self.out])
+
+    def test_a_dump_cut_at_its_timeout_is_not_pulled(self):
+        device = FakeDevice([screen("Done")], cut_dumps={0})
+        code, out = self.run_main(device, "--until", "Done", "--timeout", "5")
+        self.assertEqual(code, 0)
+        self.assertEqual((device.dumps, device.pulls), (2, 1))
+        self.assertIn('text="Done"', out)
+
+    def test_a_dump_that_exits_non_zero_names_the_step(self):
+        device = FakeDevice([screen("Ready")], cut_dumps={0, 1, 2})
+        code, _ = self.run_main(device)
+        self.assertEqual(code, 2)
+        self.assertEqual(device.pulls, 0)
+        self.assertIn("uiautomator dump failed", self.stderr)
+        self.assertIn("timed out", self.stderr)
+
+    def test_missing_adb_while_waiting_exits_2_without_a_traceback(self):
+        with mock.patch.object(self.module.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "adb")):
+            code, _ = self.run_main(self.real_adb, "--until", "Done", "--timeout", "3")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot run adb", self.stderr)
+
     def test_missing_adb_exits_2_without_a_traceback(self):
         with mock.patch.object(self.module.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "adb")):
             code, _ = self.run_main(self.real_adb)
@@ -333,6 +383,88 @@ class UiDumpTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(run.call_args_list[0].kwargs["timeout"], 5)
         self.assertIn("timed out after", self.stderr)
+
+
+class LogMaskTest(unittest.TestCase):
+    def setUp(self):
+        self.module = load("log-mask")
+
+    def run_main(self, data):
+        out = StringIO()
+        code = self.module.main(stdin=iter(data.encode("utf-8").splitlines(keepends=True)), stdout=out)
+        return code, out.getvalue()
+
+    def mask(self, line):
+        return self.module.mask_line(line)
+
+    def test_every_line_stays_and_endings_are_kept(self):
+        data = "a: 1\r\nAuthorization: Bearer x\r\n\nlast"
+        code, out = self.run_main(data)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "a: 1\r\nAuthorization: ***\r\n\nlast")
+
+    def test_credential_headers_are_masked_to_the_end_of_the_line(self):
+        prefix = "12-10 18:41:07.123  1234  5678 I OkHttp  : "
+        self.assertEqual(self.mask(prefix + "Authorization: Bearer abc.def"), prefix + "Authorization: ***")
+        self.assertEqual(self.mask("Cookie: SESSION=abcd; theme=dark"), "Cookie: ***")
+        self.assertEqual(self.mask("Set-Cookie: sid=1; Path=/"), "Set-Cookie: ***")
+        self.assertEqual(self.mask("X-Api-Key: k-123"), "X-Api-Key: ***")
+        self.assertEqual(self.mask("Content-Type: application/json"), "Content-Type: application/json")
+
+    def test_lines_that_explain_a_failure_stay_readable(self):
+        for line in (
+            '{"error":"invalid_token","error_description":"Token expired"}',
+            "<-- 401 Unauthorized https://host/api/v1/token (35ms)",
+            "--> POST https://host/api/v1/session",
+            '{"errorCode":"OTP_INVALID","code":401,"message":"Wrong code"}',
+            "--> POST https://host/api/counterparty-transfer-details-request-v2",
+        ):
+            self.assertEqual(self.mask(line), line)
+
+    def test_json_fields_named_like_credentials(self):
+        self.assertEqual(
+            self.mask('{"accessToken":"x1","refresh_token":"y2","userName":"Ann","sessionId":42}'),
+            '{"accessToken":"***","refresh_token":"***","userName":"Ann","sessionId":***}',
+        )
+        self.assertEqual(self.mask('{"password" : "p@ss w"}'), '{"password" : "***"}')
+        self.assertEqual(self.mask('{\\"pin\\":\\"1234\\"}'), '{\\"pin\\":\\"***\\"}')
+        self.assertEqual(self.mask('{"shipping":"pickup"}'), '{"shipping":"pickup"}')
+        self.assertEqual(self.mask('{"csrftoken":"c1","usersecret":"s1"}'), '{"csrftoken":"***","usersecret":"***"}')
+
+    def test_pairs_and_the_code_of_a_query_string(self):
+        self.assertEqual(
+            self.mask("GET https://host/oauth/authorize?code=abc123&state=xyz"),
+            "GET https://host/oauth/authorize?code=***&state=xyz",
+        )
+        self.assertEqual(self.mask("otp=123456&pin=1234&amount=100"), "otp=***&pin=***&amount=100")
+        self.assertEqual(self.mask("retry code=7"), "retry code=7")
+        self.assertEqual(self.mask("token=&state=1"), "token=&state=1")
+
+    def test_bearer_and_jwt_anywhere(self):
+        self.assertEqual(self.mask("sent bearer abc.def-1 to the server"), "sent bearer *** to the server")
+        self.assertEqual(self.mask("t eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig end"), "t *** end")
+
+    def test_long_random_strings_and_digit_runs(self):
+        self.assertEqual(self.mask("Ab3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"), "***")
+        self.assertEqual(self.mask("id 0f8c2a9e4b7d4c1e9a3f5b6d7e8f9a0b"), "id ***")
+        self.assertEqual(self.mask("card 4400 4300 1234 5678 ok"), "card *** ok")
+        self.assertEqual(self.mask('{"number":"4400430012345678"}'), '{"number":"***"}')
+        self.assertEqual(self.mask("national id 990101300123."), "national id ***.")
+
+    def test_ids_amounts_and_masked_cards_stay(self):
+        for line in (
+            "id 123e4567-e89b-12d3-a456-426614174000",
+            '{"amount":1500.25,"count":12345}',
+            '{"cardMask":"4400 43** **** 5678"}',
+            "12-10 18:41:07.123  1234  5678 I OkHttp  : <-- 200 OK",
+        ):
+            self.assertEqual(self.mask(line), line)
+
+    def test_invalid_utf8_does_not_stop_the_stream(self):
+        out = StringIO()
+        code = self.module.main(stdin=iter([b"bad \xff byte\n", b"token=abc\n"]), stdout=out)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "bad \ufffd byte\ntoken=***\n")
 
 
 FAILED_LOG = """> Task :app:compileDebugKotlin FAILED

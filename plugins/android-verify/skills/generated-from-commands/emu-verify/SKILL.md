@@ -101,8 +101,13 @@ mid-scenario often signs the app out again.
 
 Before the first action, note the device time; Step 6 reads the log from it:
 ```bash
-adb -s <serial> shell date '+%m-%d %H:%M:%S.000'
+adb -s <serial> shell "date '+%m-%d %H:%M:%S.000'"
 ```
+
+Two layers of quotes: `adb shell` joins its arguments with spaces and the device's shell splits them
+again, so the single quotes alone would be removed on this machine and `date` would get the format as
+two arguments and fail. `adb logcat` quotes its own arguments, so `-t '<start time>'` in Step 6 needs
+only one layer.
 
 Repeat for every step: read the screen, decide, act, read again. Never act on a dump taken before the
 last action.
@@ -121,9 +126,12 @@ animations alone on a physical device, and when the scenario checks an animation
 
 ```bash
 mkdir -p "<out>"
-python3 <this skill directory>/scripts/ui-dump.py "<out>/ui-<n>.xml" --serial <serial>
-python3 <this skill directory>/scripts/ui-nodes.py "<out>/ui-<n>.xml" --find '<label>'
+python3 "<this skill directory>/scripts/ui-dump.py" "<out>/ui-<n>.xml" --serial <serial>
+python3 "<this skill directory>/scripts/ui-nodes.py" "<out>/ui-<n>.xml" --find '<label>'
 ```
+
+The script path stays in double quotes as written: the plugin directory can have a space in it (a
+Windows profile such as `C:\Users\First Last`), and the pre-approved rules name the quoted form.
 
 `ui-dump.py` deletes `<out>/ui-<n>.xml` and the previous dump on the device, dumps, repeats a failed
 dump and pulls the file. Do not run `uiautomator dump` and `adb pull` by hand: the dump exits 0 even
@@ -177,17 +185,27 @@ screens cannot be captured and continue from the dumps.
 ## Step 6 — What the backend returned
 
 When the UI shows something unexpected, read what the app actually received — only from the app's
-process, only since the scenario started (the time noted in Step 4), and with credentials filtered out
-in the pipe, before anything reaches the conversation:
+process, only since the scenario started (the time noted in Step 4), and through `log-mask.py`:
 
 ```bash
 adb -s <serial> shell pidof -s '<app_id>'
-adb -s <serial> logcat -d --pid=<pid> -t '<start time>' -s '<http_log_tag>' | grep -viE 'authorization|cookie|token|bearer|password|secret|session'
+adb -s <serial> logcat -d --pid=<pid> -t '<start time>' -s '<http_log_tag>' | python3 "<this skill directory>/scripts/log-mask.py"
 ```
 
+`log-mask.py` keeps every line and replaces values with `***`: credential headers (`Authorization`,
+`Cookie`, `Set-Cookie`, API keys), JSON fields and `name=value` pairs named like a credential (token,
+password, secret, session, otp, pin, …), `code` in a query string, JWTs, long random-looking strings
+and runs of 12+ digits. So an `invalid_token` error, a `401` or a request to `/token` stays readable.
+It masks by name and by shape, nothing more: a credential under another name, a short one, or a piece
+of a body the logger split across lines can pass, so read the output as unfiltered.
+
 No `pidof` output: the app is not running, there is nothing of this run to read. An app restart during
-the scenario changes the pid: read with the current one. Bodies can still carry personal data: quote
-only the lines that explain a ❌.
+the scenario changes the pid: read with the current one. An empty log means nothing was logged under
+`http_log_tag` by this process since the start time — not that no request was made: the tag can be
+wrong or the logger off in this build.
+
+Quote only the lines that explain a ❌, and drop authorization headers, cookies, tokens and personal
+data (names, card and account numbers, ids, phone numbers) from anything you quote, masked or not.
 
 ## Step 7 — Report
 

@@ -8,9 +8,10 @@ Usage:
 <out.xml> is deleted first, and the dump on the device before every attempt:
 `uiautomator dump` exits 0 even when it wrote nothing (`could not get idle
 state` on an animated screen), and a pull would then bring back the screen of
-an earlier step. An attempt fails when the `rm` fails, the pull fails, or an
-adb call times out; the message names the failing step and carries the output
-of both the dump and the pull. Without `--until`/`--gone` a failed attempt is
+an earlier step. An attempt fails when the `rm` fails, the dump exits non-zero,
+the pull fails, or an adb call times out. A dump cut at its timeout is never
+pulled: the device may still be writing the file. The message names the failing
+step and carries the output it got. Without `--until`/`--gone` a failed attempt is
 repeated up to `--retries` times (3 by default).
 
 `--until` repeats the dump until a node matches the text, `--gone` until none
@@ -79,6 +80,8 @@ def dump_once(serial, out, time_left):
     if removed.returncode != 0:
         return f"rm of the old dump on the device failed: {output(removed)}"
     dumped = adb(serial, "shell", "uiautomator", "dump", DEVICE_PATH, timeout=time_left())
+    if dumped.returncode != 0:
+        return f"uiautomator dump failed: {output(dumped)}"
     pulled = adb(serial, "pull", DEVICE_PATH, str(part), timeout=time_left())
     if pulled.returncode == 0 and part.is_file():
         os.replace(part, out)
