@@ -20,7 +20,7 @@
     },
     {
       "name": "plan-gate",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Plan, approve, execute, verify: the plan is written and shown first, nothing changes until a person approves it, an executor agent on a cheaper model carries it out, and the diff is checked against the plan before the report.",
       "source": "./plugins/plan-gate",
       "author": {

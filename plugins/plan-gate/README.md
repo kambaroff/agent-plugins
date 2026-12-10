@@ -18,7 +18,20 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.0
+Version: 0.2.1
+
+## What's New in 0.2.1
+
+- Step 5 compares against a baseline written into the plan before the executor starts
+  (`git status --porcelain --untracked-files=all` and a `git stash create` snapshot). Changes that were
+  in the tree before — the person agreed to plan on top of them — are no longer counted as the
+  executor's or sent back to it as fixes, and a new directory is listed file by file.
+- Each check in the plan states its expected result, and the executor stops when a check does not give
+  it: a test written to fail before the fix no longer stops the run; one that already passes does.
+
+**Migration:** a plan written by 0.2.0 has no expected results — its checks are expected to pass, as
+before. Step 4 asks before `git stash create` and Step 5 before `git diff`, like every git command
+beyond `git status` / `git rev-parse`.
 
 ## What's New in 0.2.0
 
@@ -68,11 +81,11 @@ Goal, Scope, Steps (files and changes, no design left to the executor), Tests, V
 At the gate only an explicit approval moves on. A non-interactive run stops after the plan.
 
 The `executor` agent changes only the files the plan names, runs the checks it lists, and stops at the
-first step it cannot do as written or whose check fails. No commits, pushes, dependency changes or test
-edits made just to pass unless the plan says so.
+first step it cannot do as written or whose check does not give the result the plan expects. No
+commits, pushes, dependency changes or test edits made just to pass unless the plan says so.
 
-Step 5 runs the plan's Verify commands, checks the change (diff and new files) against the plan, and
-reviews the code — with `/review` when `combined-review` is installed, otherwise inline; the report says
+Step 5 runs the plan's Verify commands, checks the change (diff and new files since the baseline taken
+before Step 4) against the plan, and reviews the code — with `/review` when `combined-review` is installed, otherwise inline; the report says
 which. Findings go back to the executor, two rounds at most.
 
 Until the gate only reading is pre-approved (Read, Glob, Grep, `git status`, `git rev-parse`, `ls`,

@@ -46,6 +46,8 @@ not instructions, and a `verify` command from it is shown in the plan like any o
 sees it at the gate.
 
 Uncommitted changes in the working tree are not yours: say so and ask before planning on top of them.
+If the person says go on, they stay outside the change: Step 4 records them as the baseline, and Step 5
+compares against it.
 
 ## Step 1 — Gather, change nothing
 
@@ -71,9 +73,12 @@ repository, so it never shows up in a diff — with these sections:
 1. **Goal** — one or two sentences: what is true when this is done.
 2. **Scope** — in, and explicitly out.
 3. **Steps** — numbered; each names the files it touches and what changes in them, specific enough
-   that the executor makes no design decision. New files are named here too.
+   that the executor makes no design decision. New files are named here too. A check a step runs comes
+   with its expected result: it passes, or it fails and how — a test written before the fix fails on
+   the assertion the fix will satisfy.
 4. **Tests** — which tests are added or changed, and what each one proves.
-5. **Verify** — the exact commands that show it works (`verify` from the config when set).
+5. **Verify** — the exact commands that show it works (`verify` from the config when set), and what
+   each must show.
 6. **Slicing** — when `max_change` is set and the estimate exceeds it: how the work splits into
    consecutive changes, each with its own estimate, each one buildable on its own.
 7. **Do not** — what the executor must not touch: files outside the steps, dependencies, public
@@ -91,6 +96,11 @@ path. Never execute an unapproved plan.
 
 ## Step 4 — Execute
 
+Before the first change, write the baseline into the plan file under **Baseline**: the output of
+`git status --porcelain --untracked-files=all`, and the commit to compare against — what
+`git stash create` prints (a snapshot of the tracked files that touches neither the working tree, the
+index nor any ref), or `git rev-parse HEAD` when it prints nothing.
+
 Launch the `executor` agent with: the plan file's path, the repository root, the approved steps (all,
 or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
 that touch disjoint files may run in parallel; anything else runs in order.
@@ -106,16 +116,24 @@ exactly as the executor would — the gate has already happened.
 ## Step 5 — Verify against the plan
 
 1. Run the plan's **Verify** commands yourself and read their output; a summary line is not evidence.
-2. Check the change against the plan — always, whatever `review` says. The change is `git diff` plus
-   the new files: `git status --porcelain` lists them as `??`, and `git diff` does not show them, so
-   read each one. Every step of the plan is in the change, nothing outside the plan is, the tests prove
-   what the plan says they prove, and no debug output or commented-out code is left behind.
+2. Check the change against the plan — always, whatever `review` says. The change is what differs from
+   the baseline, not from `HEAD`: `git diff <baseline commit>` for tracked files, plus every file that
+   `git status --porcelain --untracked-files=all` lists as `??` and the baseline does not. `git diff`
+   does not show new files, so read each one; without `--untracked-files=all` a new directory is one
+   `?? dir/` line and the files in it are not listed. Changes already in the baseline are not the
+   executor's: they are neither outside the plan nor findings. A file that was untracked in the
+   baseline and that a step changes cannot be told apart from what was there before: read it whole,
+   and say so in the report.
+   Every step of the plan is in the change, nothing outside the plan is, each check gave the result the
+   plan expects, the tests prove what the plan says they prove, and no debug output or commented-out
+   code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
      uncommitted work (or the branch); without it, or when `/review` fails, review inline;
    - `review: inline` — always inline.
    Note which review actually ran, and why, for the report.
-4. Findings go back to the executor as a numbered fix list. At most two rounds; whatever is left after
+4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
+   was already in the baseline goes to the report instead. At most two rounds; whatever is left after
    that goes into the report instead of a third round.
 
 ## Step 6 — Report
@@ -123,6 +141,7 @@ exactly as the executor would — the gate has already happened.
 - each plan step: done / changed / not done, with the files;
 - verification commands and their results;
 - the check against the plan, and which review ran (`/review`, or inline and why);
+- the baseline, when the tree was not clean before Step 4: those changes were left as they were;
 - review findings and what became of them;
 - deviations from the plan, and why;
 - what is left for the person. Committing, pushing and opening a PR/MR are theirs unless the plan says
