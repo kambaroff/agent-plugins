@@ -5,14 +5,22 @@ Usage:
     adb logcat ... | log-mask.py
 
 No line is dropped: the line that explains a failure (`{"error":"invalid_token"}`,
-`<-- 401 ... /token`, a request to `/session`) stays readable. Only values are
-replaced with `***`:
+`<-- 401 ... /token`, a request to `/session`) stays readable. The prefix of the
+default logcat format (time, pid, tid, level, tag) is left as it is, whatever the
+tag is called; in the message only values are replaced with `***`:
 
-- a header whose name is a credential (`Authorization: Bearer ...`, `Cookie: ...`,
-  `Set-Cookie: ...`, `X-Api-Key: ...`): the rest of the line;
-- a JSON field or a `name=value` pair whose name is a credential (`token`,
-  `access_token`, `refreshToken`, `password`, `secret`, `session`, `otp`, `pin`,
-  `api_key`, `signature`, ...), and `code` in a query string;
+- a header whose name is a credential (`Authorization: ...`, `Cookie: ...`,
+  `Set-Cookie: ...`, `X-Api-Key: ...`), wherever it is in the message: from its
+  value to the end of the line;
+- the value of a JSON field whose name is a credential (`token`, `access_token`,
+  `refreshToken`, `password`, `secret`, `session`, `otp`, `pin`, `api_key`,
+  `signature`, ...): a string with its escapes, or an object or array up to its
+  closing bracket (to the end of the line when the line breaks off first). Fields
+  nested under other names are checked one by one; escaped JSON (`\\"token\\"`)
+  too;
+- the value of a `name=value` pair whose name is a credential, quoted or not, and
+  `code` after `?` or `&`. A query inside another pair's value (`url=...?code=...`)
+  is checked pair by pair;
 - `Bearer <value>` anywhere;
 - by shape: a JWT, a long random-looking string (32 or more letters, digits and
   `+=_-` with upper and lower case and a digit, or 32 or more hex digits), and a
@@ -26,18 +34,18 @@ import re
 import sys
 
 SECRET_WORDS = {
-    "authorization", "auth", "bearer", "cookie", "cookies", "token", "tokens", "jwt", "password",
-    "passwd", "pwd", "passcode", "secret", "session", "sessionid", "otp", "pin", "cvv", "cvc", "pan",
-    "apikey", "signature", "credential", "credentials", "privatekey",
+    "authorization", "auth", "bearer", "cookies", "tokens", "jwt", "pwd", "passcode", "sid", "csrf",
+    "xsrf", "otp", "pin", "cvv", "cvc", "pan", "apikey", "signature", "credential", "credentials",
+    "privatekey",
 }
-SECRET_SUFFIXES = ("token", "secret", "password", "passwd", "session", "cookie")
+SECRET_SUFFIXES = ("token", "secret", "password", "passwd", "session", "sessionid", "sessid", "cookie")
 
-HEADER = re.compile(r"(?P<pre>(?:^|(?<=[\s:]))(?P<name>[A-Za-z][A-Za-z0-9-]{0,63}):[ \t]+)(?P<value>\S.*)$")
-JSON_FIELD = re.compile(
-    r'(?P<pre>(?P<q>\\?")(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,63})(?P=q)\s*:\s*)'
-    r'(?P<value>(?P=q)(?:(?!(?P=q)).)*(?P=q)|[^,}\]\s]+)'
-)
-PAIR = re.compile(r"(?P<pre>(?P<sep>^|[?&;,\s])(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,63})=)(?P<value>[^&;,\s\"'<>]*)")
+LOGCAT_PREFIX = re.compile(r"\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+\d+\s+\d+\s+[VDIWEFA]\s+[^:]*?\s*:\s")
+HEADER = re.compile(r"(?:^|(?<=[\s,;{(\[]))([A-Za-z][A-Za-z0-9-]{0,63}):[ \t]+(?=\S)")
+JSON_KEY = re.compile(r'(\\?")([A-Za-z_][A-Za-z0-9_.-]{0,63})\1\s*:\s*')
+PAIR_KEY = re.compile(r"(?:^|(?<=[?&;,\s(\[{\"']))([A-Za-z_][A-Za-z0-9_.-]{0,63})=")
+UNQUOTED_PAIR_VALUE = re.compile(r"[^&;,\s\"'<>#)\]}]*")
+SCALAR = re.compile(r"[^,}\]\s\\]*")
 BEARER = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
 JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
 LONG = re.compile(r"(?<![A-Za-z0-9+=_-])[A-Za-z0-9+=_-]{32,}(?![A-Za-z0-9+=_-])")
@@ -67,42 +75,123 @@ def random_looking(token):
     return bool(re.search(r"[a-z]", token) and re.search(r"[A-Z]", token) and re.search(r"\d", token))
 
 
-def mask_header(match):
-    if secret_name(match.group("name")):
-        return match.group("pre") + MASK
-    return match.group(0)
+def backslashes_before(text, i):
+    n = 0
+    while i - n - 1 >= 0 and text[i - n - 1] == "\\":
+        n += 1
+    return n
 
 
-def mask_json(match):
-    if not secret_name(match.group("name")):
-        return match.group(0)
-    value, quote = match.group("value"), match.group("q")
-    if value.startswith(quote) and len(value) >= 2 * len(quote):
-        return match.group("pre") + quote + MASK + quote
-    return match.group("pre") + MASK
+def closes(text, i, escaped):
+    """Whether the `"` at i ends a string: plain JSON or JSON escaped inside a string."""
+    n = backslashes_before(text, i)
+    return n % 4 == 1 if escaped else n % 2 == 0
 
 
-def mask_pair(match):
-    name, sep = match.group("name"), match.group("sep")
-    if not match.group("value"):
-        return match.group(0)
-    if secret_name(name) or (name.lower() == "code" and sep in "?&"):
-        return match.group("pre") + MASK
-    return match.group(0)
+def string_end(text, start, quote):
+    """End of the string that opens at start with quote (`"`, `\\"` or `'`), past its closing quote."""
+    escaped = quote == '\\"'
+    i = start + len(quote)
+    while True:
+        i = text.find(quote[-1], i)
+        if i < 0:
+            return len(text)
+        if quote == "'" and backslashes_before(text, i) % 2 == 0:
+            return i + 1
+        if quote != "'" and closes(text, i, escaped):
+            return i + 1
+        i += 1
+
+
+def bracket_end(text, start, escaped):
+    """End of the object or array that opens at start, past its closing bracket; end of line if it breaks off."""
+    depth = 0
+    in_string = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if c == '"':
+            if closes(text, i, escaped):
+                in_string = not in_string
+        elif not in_string and c in "{[":
+            depth += 1
+        elif not in_string and c in "}]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(text)
+
+
+def mask_headers(text):
+    for match in HEADER.finditer(text):
+        if secret_name(match.group(1)):
+            return text[: match.end()] + MASK
+    return text
+
+
+def mask_json(text):
+    out, pos, i = [], 0, 0
+    while True:
+        match = JSON_KEY.search(text, i)
+        if not match:
+            break
+        i = match.end()
+        if not secret_name(match.group(2)):
+            continue
+        quote, start = match.group(1), match.end()
+        if text.startswith(quote, start):
+            end, masked = string_end(text, start, quote), quote + MASK + quote
+        elif start < len(text) and text[start] in "{[":
+            end, masked = bracket_end(text, start, quote == '\\"'), MASK
+        else:
+            end, masked = start + len(SCALAR.match(text, start).group(0)), MASK
+        out += [text[pos:start], masked]
+        pos = i = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def mask_pairs(text):
+    out, pos, i = [], 0, 0
+    while True:
+        match = PAIR_KEY.search(text, i)
+        if not match:
+            break
+        i = match.end()
+        name, start = match.group(1), match.end()
+        before = text[match.start() - 1] if match.start() else ""
+        if not (secret_name(name) or (name.lower() == "code" and before in "?&")):
+            continue
+        if start < len(text) and text[start] in "\"'":
+            quote = text[start]
+            end, masked = string_end(text, start, quote), quote + MASK + quote
+        else:
+            end, masked = start + len(UNQUOTED_PAIR_VALUE.match(text, start).group(0)), MASK
+            if end == start:
+                continue
+        out += [text[pos:start], masked]
+        pos = i = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def mask_long(match):
     return MASK if random_looking(match.group(0)) else match.group(0)
 
 
+def mask_message(text):
+    text = mask_headers(text)
+    text = mask_json(text)
+    text = mask_pairs(text)
+    text = BEARER.sub(lambda m: m.group(1) + " " + MASK, text)
+    text = JWT.sub(MASK, text)
+    text = LONG.sub(mask_long, text)
+    return DIGITS.sub(MASK, text)
+
+
 def mask_line(line):
-    line = HEADER.sub(mask_header, line, count=1)
-    line = JSON_FIELD.sub(mask_json, line)
-    line = PAIR.sub(mask_pair, line)
-    line = BEARER.sub(lambda m: m.group(1) + " " + MASK, line)
-    line = JWT.sub(MASK, line)
-    line = LONG.sub(mask_long, line)
-    return DIGITS.sub(MASK, line)
+    prefix = LOGCAT_PREFIX.match(line)
+    cut = prefix.end() if prefix else 0
+    return line[:cut] + mask_message(line[cut:])
 
 
 def main(stdin=None, stdout=None):

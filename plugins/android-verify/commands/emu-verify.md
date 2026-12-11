@@ -186,10 +186,13 @@ adb -s <serial> shell pidof -s '<app_id>'
 adb -s <serial> logcat -d --pid=<pid> -t '<start time>' -s '<http_log_tag>' | python3 "${CLAUDE_PLUGIN_ROOT}/scripts/log-mask.py"
 ```
 
-`log-mask.py` keeps every line and replaces values with `***`: credential headers (`Authorization`,
-`Cookie`, `Set-Cookie`, API keys), JSON fields and `name=value` pairs named like a credential (token,
-password, secret, session, otp, pin, …), `code` in a query string, JWTs, long random-looking strings
-and runs of 12+ digits. So an `invalid_token` error, a `401` or a request to `/token` stays readable.
+`log-mask.py` keeps every line and the logcat prefix, whatever the tag, and replaces values with `***`:
+credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) wherever they stand in the
+message; JSON fields named like a credential (token, password, secret, session, otp, pin, …) — a string
+with its escapes, an object or array whole — with fields nested under other names checked one by one;
+`name=value` pairs named like a credential, quoted or not; `code` in a query string, also inside another
+value; JWTs, long random-looking strings and runs of 12+ digits. So an `invalid_token` error, a `401`
+or a request to `/token` stays readable.
 It masks by name and by shape, nothing more: a credential under another name, a short one, or a piece
 of a body the logger split across lines can pass, so read the output as unfiltered.
 

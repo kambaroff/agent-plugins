@@ -411,6 +411,33 @@ class LogMaskTest(unittest.TestCase):
         self.assertEqual(self.mask("X-Api-Key: k-123"), "X-Api-Key: ***")
         self.assertEqual(self.mask("Content-Type: application/json"), "Content-Type: application/json")
 
+    def test_headers_after_a_tag_of_eight_or_more_characters(self):
+        threadtime = "12-11 10:00:00.000  1234  5678 D "
+        for tag, header in (
+            ("HttpLogging", "Cookie: JSESSIONID=abc"),
+            ("Retrofit", "Set-Cookie: SID=abc; Path=/"),
+            ("HttpLogging", "Authorization: Basic dXNlcjpwYXNz"),
+            ("HttpLogging", "X-Api-Key: k3y"),
+        ):
+            name = header.split(":")[0]
+            self.assertEqual(self.mask(f"{threadtime}{tag}: {header}"), f"{threadtime}{tag}: {name}: ***")
+        self.assertEqual(self.mask("D/HttpLogging( 1234): Cookie: a=b"), "D/HttpLogging( 1234): Cookie: ***")
+        self.assertEqual(self.mask("12-11 10:00:00.000 D/Retrofit: X-Api-Key: k"), "12-11 10:00:00.000 D/Retrofit: X-Api-Key: ***")
+
+    def test_every_header_in_the_message_is_checked(self):
+        self.assertEqual(
+            self.mask("headers: Content-Type: application/json, Authorization: Bearer x"),
+            "headers: Content-Type: application/json, Authorization: ***",
+        )
+
+    def test_a_tag_named_like_a_credential_masks_nothing_by_itself(self):
+        for line in (
+            "12-11 10:00:00.000  1234  5678 D AuthInterceptor: --> GET https://host/api/v1/profile",
+            "D/AuthInterceptor( 1234): --> GET https://host/api/v1/profile",
+            "12-11 10:00:00.000 D/AuthInterceptor: --> GET https://host/api/v1/profile",
+        ):
+            self.assertEqual(self.mask(line), line)
+
     def test_lines_that_explain_a_failure_stay_readable(self):
         for line in (
             '{"error":"invalid_token","error_description":"Token expired"}',
@@ -429,7 +456,28 @@ class LogMaskTest(unittest.TestCase):
         self.assertEqual(self.mask('{"password" : "p@ss w"}'), '{"password" : "***"}')
         self.assertEqual(self.mask('{\\"pin\\":\\"1234\\"}'), '{\\"pin\\":\\"***\\"}')
         self.assertEqual(self.mask('{"shipping":"pickup"}'), '{"shipping":"pickup"}')
+        self.assertEqual(self.mask('{"sid":"s1","privateKey":"k1","side":"left"}'), '{"sid":"***","privateKey":"***","side":"left"}')
         self.assertEqual(self.mask('{"csrftoken":"c1","usersecret":"s1"}'), '{"csrftoken":"***","usersecret":"***"}')
+
+    def test_json_fields_nested_under_other_names(self):
+        self.assertEqual(self.mask('{"data":{"access_token":"opaqueAcc1"}}'), '{"data":{"access_token":"***"}}')
+        self.assertEqual(
+            self.mask('{\\"data\\":{\\"pin\\":\\"1 2\\\\\\"3\\"}}'), '{\\"data\\":{\\"pin\\":\\"***\\"}}'
+        )
+
+    def test_json_string_values_keep_their_escapes(self):
+        self.assertEqual(self.mask('{"password":"a\\"b c","user":"ann"}'), '{"password":"***","user":"ann"}')
+        self.assertEqual(self.mask('{"password":"a\\\\","user":"ann"}'), '{"password":"***","user":"ann"}')
+        self.assertEqual(
+            self.mask('{\\"pin\\":\\"1\\\\\\\\\\",\\"user\\":\\"ann\\"}'), '{\\"pin\\":\\"***\\",\\"user\\":\\"ann\\"}'
+        )
+
+    def test_json_objects_and_arrays_under_a_credential_name(self):
+        self.assertEqual(self.mask('{"token":["abc","def"],"next":1}'), '{"token":***,"next":1}')
+        self.assertEqual(
+            self.mask('{"session":{"id":"s1","user":{"name":"} ]"}},"ok":true}'), '{"session":***,"ok":true}'
+        )
+        self.assertEqual(self.mask('{"token":{"a":"b}"'), '{"token":***')
 
     def test_pairs_and_the_code_of_a_query_string(self):
         self.assertEqual(
@@ -439,6 +487,21 @@ class LogMaskTest(unittest.TestCase):
         self.assertEqual(self.mask("otp=123456&pin=1234&amount=100"), "otp=***&pin=***&amount=100")
         self.assertEqual(self.mask("retry code=7"), "retry code=7")
         self.assertEqual(self.mask("token=&state=1"), "token=&state=1")
+        self.assertEqual(self.mask("set JSESSIONID=abc; theme=dark"), "set JSESSIONID=***; theme=dark")
+
+    def test_quoted_pair_values_are_masked_whole(self):
+        self.assertEqual(self.mask('password="hunter2xyz" next'), 'password="***" next')
+        self.assertEqual(self.mask("password='hunter 2' next"), "password='***' next")
+        self.assertEqual(self.mask('User(name=Ann, token="a\\"b")'), 'User(name=Ann, token="***")')
+        self.assertEqual(self.mask("Creds(token=abc, user=ann)"), "Creds(token=***, user=ann)")
+        self.assertEqual(self.mask('msg="token=abc"'), 'msg="token=***"')
+
+    def test_a_query_inside_another_value_is_checked_pair_by_pair(self):
+        self.assertEqual(self.mask("url=https://h.invalid/cb?code=abc123"), "url=https://h.invalid/cb?code=***")
+        self.assertEqual(
+            self.mask('redirect url="https://h.invalid/cb?state=1&code=abc123"'),
+            'redirect url="https://h.invalid/cb?state=1&code=***"',
+        )
 
     def test_bearer_and_jwt_anywhere(self):
         self.assertEqual(self.mask("sent bearer abc.def-1 to the server"), "sent bearer *** to the server")

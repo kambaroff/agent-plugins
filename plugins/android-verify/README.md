@@ -17,7 +17,18 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.1
+Version: 0.2.2
+
+## What's New in 0.2.2
+
+- `log-mask.py` no longer lets these through:
+  - a header after a logcat tag of 8 or more characters (`HttpLogging: Cookie: …`): the logcat prefix is
+    set aside first, and every `name: value` in the message is checked, not only the first;
+  - a JSON field nested under another name (`{"data":{"access_token":…}}`); a string value is read with
+    its escapes, and an object or array under a credential name is masked up to its closing bracket;
+  - a quoted `name=value` value (`password="…"`, `password='…'`), and `code` in a query string inside
+    another pair's value (`url=…?code=…`);
+  - `SID` / `JSESSIONID`-style session ids and `csrf` / `xsrf` names.
 
 ## What's New in 0.2.1
 
