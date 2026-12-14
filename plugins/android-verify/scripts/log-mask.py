@@ -10,8 +10,13 @@ default logcat format (time, pid, tid, level, tag) is left as it is, whatever th
 tag is called; in the message only values are replaced with `***`:
 
 - a header whose name is a credential (`Authorization: ...`, `Cookie: ...`,
-  `Set-Cookie: ...`, `X-Api-Key: ...`), wherever it is in the message: from its
-  value to the end of the line;
+  `Set-Cookie: ...`, `X-Api-Key: ...`): from its value to the end of the line. A
+  header is read at the start of the message, after a space, after `, ; : { ( [`
+  or an opening quote, and after an escaped line break. Right after a quote and
+  inside the string value of a JSON field only `Authorization`, `Cookie` and
+  hyphenated names (`Set-Cookie`, `X-Api-Key`) count, so `"token: expired"`
+  stays; in a JSON string the mask ends with that string. A name that ends in
+  `Exception` or `Error` is not a header;
 - the value of a JSON field whose name is a credential (`token`, `access_token`,
   `refreshToken`, `password`, `secret`, `session`, `otp`, `pin`, `api_key`,
   `signature`, ...): a string with its escapes, or an object or array up to its
@@ -19,8 +24,11 @@ tag is called; in the message only values are replaced with `***`:
   nested under other names are checked one by one; escaped JSON (`\\"token\\"`)
   too;
 - the value of a `name=value` pair whose name is a credential, quoted or not, and
-  `code` after `?` or `&`. A query inside another pair's value (`url=...?code=...`)
-  is checked pair by pair;
+  `code` after `?` or `&`. An unquoted value runs to the next `& ; ,`, space,
+  quote or angle bracket; a closing bracket at its end stays only when it closes
+  a bracket opened earlier in the message; after an authorization scheme
+  (`Bearer`, `Basic`, ...) the next word is masked with it. A query inside
+  another pair's value (`url=...?code=...`) is checked pair by pair;
 - `Bearer <value>` anywhere;
 - by shape: a JWT, a long random-looking string (32 or more letters, digits and
   `+=_-` with upper and lower case and a digit, or 32 or more hex digits), and a
@@ -41,10 +49,12 @@ SECRET_WORDS = {
 SECRET_SUFFIXES = ("token", "secret", "password", "passwd", "session", "sessionid", "sessid", "cookie")
 
 LOGCAT_PREFIX = re.compile(r"\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+\d+\s+\d+\s+[VDIWEFA]\s+[^:]*?\s*:\s")
-HEADER = re.compile(r"(?:^|(?<=[\s,;{(\[]))([A-Za-z][A-Za-z0-9-]{0,63}):[ \t]+(?=\S)")
-JSON_KEY = re.compile(r'(\\?")([A-Za-z_][A-Za-z0-9_.-]{0,63})\1\s*:\s*')
+HEADER = re.compile(r"(?:^|(?<=[\s,;:{(\[\"'])|(?<=\\n))([A-Za-z][A-Za-z0-9-]{0,63}):[ \t]+(?=\S)")
+JSON_KEY = re.compile(r'(\\?")([A-Za-z_][A-Za-z0-9_.-]{0,63})\1(?:\s|\\[nrt])*:(?:\s|\\[nrt])*')
 PAIR_KEY = re.compile(r"(?:^|(?<=[?&;,\s(\[{\"']))([A-Za-z_][A-Za-z0-9_.-]{0,63})=")
-UNQUOTED_PAIR_VALUE = re.compile(r"[^&;,\s\"'<>#)\]}]*")
+UNQUOTED_PAIR_VALUE = re.compile(r"[^&;,\s\"'<>]*")
+AUTH_SCHEME = re.compile(r"(?i)[(\[{]*(?:bearer|basic|digest|negotiate|ntlm|token|mac)")
+SCHEME_GAP = re.compile(r"[ \t]+")
 SCALAR = re.compile(r"[^,}\]\s\\]*")
 BEARER = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
 JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
@@ -58,15 +68,27 @@ def words(name):
     return [w.lower() for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
 
 
+def secret_word(word):
+    return word in SECRET_WORDS or word.endswith(SECRET_SUFFIXES)
+
+
 def secret_name(name):
     parts = words(name)
     if not parts:
         return False
-    if "".join(parts) in SECRET_WORDS:
+    if secret_word("".join(parts)):
         return True
-    if any(p in SECRET_WORDS or p.endswith(SECRET_SUFFIXES) for p in parts):
+    if any(secret_word(p) for p in parts):
         return True
-    return any(a + b in SECRET_WORDS for a, b in zip(parts, parts[1:]))
+    return any(secret_word(a + b) for a, b in zip(parts, parts[1:]))
+
+
+def header_name(name):
+    return secret_name(name) and words(name)[-1] not in ("exception", "error")
+
+
+def http_header(name):
+    return "-" in name or name.lower() in ("authorization", "cookie")
 
 
 def random_looking(token):
@@ -88,19 +110,25 @@ def closes(text, i, escaped):
     return n % 4 == 1 if escaped else n % 2 == 0
 
 
-def string_end(text, start, quote):
-    """End of the string that opens at start with quote (`"`, `\\"` or `'`), past its closing quote."""
+def string_close(text, start, quote):
+    """Index of the quote that closes the string opened at start (`"`, `\\"` or `'`); -1 if it breaks off."""
     escaped = quote == '\\"'
     i = start + len(quote)
     while True:
         i = text.find(quote[-1], i)
         if i < 0:
-            return len(text)
+            return -1
         if quote == "'" and backslashes_before(text, i) % 2 == 0:
-            return i + 1
+            return i
         if quote != "'" and closes(text, i, escaped):
-            return i + 1
+            return i
         i += 1
+
+
+def string_end(text, start, quote):
+    """End of that string, past its closing quote; end of line if it breaks off."""
+    close = string_close(text, start, quote)
+    return len(text) if close < 0 else close + 1
 
 
 def bracket_end(text, start, escaped):
@@ -121,11 +149,33 @@ def bracket_end(text, start, escaped):
     return len(text)
 
 
+def json_strings(text):
+    """String values of JSON fields, nested ones too: (opening quote, end of the content) of each."""
+    spans = []
+    for match in JSON_KEY.finditer(text):
+        quote, start = match.group(1), match.end()
+        if text.startswith(quote, start):
+            close = string_close(text, start, quote)
+            spans.append((start, len(text) if close < 0 else close - len(quote) + 1))
+    return spans
+
+
 def mask_headers(text):
+    strings = json_strings(text)
+    out, pos = [], 0
     for match in HEADER.finditer(text):
-        if secret_name(match.group(1)):
-            return text[: match.end()] + MASK
-    return text
+        name, at = match.group(1), match.start()
+        if at < pos or not header_name(name):
+            continue
+        inside = max((span for span in strings if span[0] <= at < span[1]), default=None)
+        quoted = inside is not None or text[max(at - 1, 0) : at] in ('"', "'")
+        if quoted and not http_header(name):
+            continue
+        if inside is None:
+            return "".join(out) + text[pos : match.end()] + MASK
+        out += [text[pos : match.end()], MASK]
+        pos = inside[1]
+    return "".join(out) + text[pos:]
 
 
 def mask_json(text):
@@ -150,6 +200,31 @@ def mask_json(text):
     return "".join(out)
 
 
+def open_brackets(text):
+    depth = 0
+    for c in text:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}" and depth:
+            depth -= 1
+    return depth
+
+
+def unquoted_end(text, start, before):
+    """End of the unquoted value of a credential pair that starts at start; before is the masked text up to it."""
+    end = start + len(UNQUOTED_PAIR_VALUE.match(text, start).group(0))
+    gap = SCHEME_GAP.match(text, end)
+    if gap and AUTH_SCHEME.fullmatch(text, start, end):
+        rest = gap.end()
+        if text.startswith(('"', "'"), rest):
+            return string_end(text, rest, text[rest])
+        more = len(UNQUOTED_PAIR_VALUE.match(text, rest).group(0))
+        end = rest + more if more else end
+    body = start + len(text[start:end].rstrip(")]}"))
+    spare = max(0, end - body - open_brackets(text[start:body]))
+    return end - min(spare, open_brackets(before))
+
+
 def mask_pairs(text):
     out, pos, i = [], 0, 0
     while True:
@@ -159,13 +234,13 @@ def mask_pairs(text):
         i = match.end()
         name, start = match.group(1), match.end()
         before = text[match.start() - 1] if match.start() else ""
-        if not (secret_name(name) or (name.lower() == "code" and before in "?&")):
+        if not (secret_name(name) or (name.lower() == "code" and before in ("?", "&"))):
             continue
         if start < len(text) and text[start] in "\"'":
             quote = text[start]
             end, masked = string_end(text, start, quote), quote + MASK + quote
         else:
-            end, masked = start + len(UNQUOTED_PAIR_VALUE.match(text, start).group(0)), MASK
+            end, masked = unquoted_end(text, start, "".join(out) + text[pos:start]), MASK
             if end == start:
                 continue
         out += [text[pos:start], masked]

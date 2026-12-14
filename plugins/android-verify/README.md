@@ -17,7 +17,27 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.2
+Version: 0.2.3
+
+## What's New in 0.2.3
+
+- `log-mask.py` masks again what 0.2.2 let through:
+  - a name written in parts (`passWord`, `pass_word`, `Pass-Word`, `passWd`);
+  - an unquoted `name=value` value with `#`, `)`, `]` or `}` in it (`password=Abc#123x`): the value runs
+    to the next separator, and a closing bracket at its end stays only when it closes a bracket opened
+    earlier in the message;
+  - headers dumped from a map (`{authorization=[Bearer …]}`, `Authorization=Basic …`): the word after an
+    authorization scheme is masked with it;
+  - a header right after a colon (`headers:Authorization: …`, `Okhttp:Cookie: …`), after an opening quote
+    (`-H "Authorization: …"`) or an escaped line break;
+  - a JSON value after an escaped tab or line break (`\"password\":\t\"…\"`).
+- Lines that explain a failure stay readable: `code=401` right after the logcat prefix, a name ending in
+  `Exception` or `Error` (`AuthException: token expired`), and text inside a JSON string
+  (`{"message":"Refresh token: expired"}`). Inside a JSON string and right after a quote only
+  `Authorization`, `Cookie` and hyphenated header names are read as headers, and the mask ends with that
+  string. A bare `Session: …` or `Token: …` outside a string is still masked to the end of the line.
+- Tests cover a string cut before its closing quote and an object under a credential name in escaped
+  JSON.
 
 ## What's New in 0.2.2
 

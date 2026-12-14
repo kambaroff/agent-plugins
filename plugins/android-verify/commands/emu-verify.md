@@ -187,12 +187,15 @@ adb -s <serial> logcat -d --pid=<pid> -t '<start time>' -s '<http_log_tag>' | py
 ```
 
 `log-mask.py` keeps every line and the logcat prefix, whatever the tag, and replaces values with `***`:
-credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) wherever they stand in the
-message; JSON fields named like a credential (token, password, secret, session, otp, pin, …) — a string
-with its escapes, an object or array whole — with fields nested under other names checked one by one;
-`name=value` pairs named like a credential, quoted or not; `code` in a query string, also inside another
-value; JWTs, long random-looking strings and runs of 12+ digits. So an `invalid_token` error, a `401`
-or a request to `/token` stays readable.
+credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) to the end of the line — read
+at the start of the message, after a space, a separator, a bracket or another `label:`; right after a
+quote and inside a JSON string only `Authorization`, `Cookie` and hyphenated header names count, so an
+error text like `"token: expired"` stays; JSON fields named like a credential (token, password, secret,
+session, otp, pin, …) — a string with its escapes, an object or array whole — with fields nested under
+other names checked one by one; `name=value` pairs named like a credential, quoted or not, up to the
+next separator; `code` in a query string, also inside another value; JWTs, long random-looking strings
+and runs of 12+ digits. So an `invalid_token` error, a `401`, an `AuthException: …` line or a request to
+`/token` stays readable.
 It masks by name and by shape, nothing more: a credential under another name, a short one, or a piece
 of a body the logger split across lines can pass, so read the output as unfiltered.
 

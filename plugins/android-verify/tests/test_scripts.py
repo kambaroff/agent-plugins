@@ -503,6 +503,118 @@ class LogMaskTest(unittest.TestCase):
             'redirect url="https://h.invalid/cb?state=1&code=***"',
         )
 
+    def test_names_split_into_parts_are_credentials(self):
+        for name in ("passWord", "pass_word", "Pass-Word", "passWd", "pass_w_d", "passWordHash"):
+            self.assertEqual(self.mask('{"%s":"hunter2"}' % name), '{"%s":"***"}' % name)
+        self.assertEqual(self.mask("passWord=hunter2 next"), "passWord=*** next")
+        self.assertEqual(self.mask('{"keyWord":"kotlin","compassHeading":"N"}'), '{"keyWord":"kotlin","compassHeading":"N"}')
+
+    def test_an_unquoted_credential_value_runs_to_the_separator(self):
+        self.assertEqual(self.mask("password=Abc#123x"), "password=***")
+        self.assertEqual(self.mask("?password=P@ss)w0rd&user=a"), "?password=***&user=a")
+        self.assertEqual(self.mask("pin=12#34 next"), "pin=*** next")
+        self.assertEqual(self.mask("token=abc}def"), "token=***")
+        self.assertEqual(self.mask("token=abc]def"), "token=***")
+        self.assertEqual(self.mask("password=abc) next"), "password=*** next")
+
+    def test_a_closing_bracket_stays_when_it_was_opened_before_the_value(self):
+        self.assertEqual(self.mask("Creds(user=ann, token=abc)"), "Creds(user=ann, token=***)")
+        self.assertEqual(self.mask("[otp=1234] {pin=12)3}"), "[otp=***] {pin=***}")
+        self.assertEqual(self.mask("call(a) token=abc)"), "call(a) token=***")
+        self.assertEqual(self.mask("Wrap(Creds(token=abc)))"), "Wrap(Creds(token=***))")
+        self.assertEqual(self.mask("Creds(password=a(b))"), "Creds(password=***)")
+        self.assertEqual(self.mask("Creds(token=)"), "Creds(token=)")
+        self.assertEqual(self.mask("done) Creds(token=abc)"), "done) Creds(token=***)")
+        self.assertEqual(self.mask("Login(password=p@ss)w0rd, otp=1234)"), "Login(password=***, otp=***)")
+
+    def test_headers_dumped_from_a_map(self):
+        self.assertEqual(self.mask("{authorization=[Bearer x1]}"), "{authorization=***}")
+        self.assertEqual(
+            self.mask("headers={Authorization=Bearer abc.def-1, Accept=*/*}"), "headers={Authorization=***, Accept=*/*}"
+        )
+        self.assertEqual(self.mask("{authorization=[Basic dXNlcjpwYXNz], accept=[*/*]}"), "{authorization=***, accept=[*/*]}")
+        self.assertEqual(self.mask("authorization=basic\tdXNl next"), "authorization=*** next")
+        self.assertEqual(self.mask('authorization=Bearer "a b" next'), "authorization=*** next")
+        self.assertEqual(self.mask("authorization=Bearer , next"), "authorization=*** , next")
+        self.assertEqual(self.mask("token=abc def"), "token=*** def")
+
+    def test_a_header_right_after_a_colon_or_a_quote(self):
+        threadtime = "12-14 10:00:00.000  1234  5678 D "
+        self.assertEqual(self.mask("headers:Authorization: Basic abc"), "headers:Authorization: ***")
+        self.assertEqual(self.mask(threadtime + "Okhttp:Cookie: x"), threadtime + "Okhttp:Cookie: ***")
+        self.assertEqual(self.mask('curl -H "Authorization: Basic abc" https://h'), 'curl -H "Authorization: ***')
+        self.assertEqual(self.mask("curl -H 'Cookie: a=b' https://h"), "curl -H 'Cookie: ***")
+        self.assertEqual(self.mask('curl -H "X-Api-Key: k1" https://h'), 'curl -H "X-Api-Key: ***')
+        self.assertEqual(self.mask("said 'sent Token: abc1' twice"), "said 'sent Token: ***")
+        self.assertEqual(self.mask("raw: Accept: */*\\nAuthorization: Basic abc"), "raw: Accept: */*\\nAuthorization: ***")
+
+    def test_a_response_code_right_after_the_prefix_stays(self):
+        threadtime = "12-14 10:00:00.000  1234  5678 D OkHttp  : "
+        for line in (threadtime + "code=401 message=Unauthorized", "code=401 message=Unauthorized"):
+            self.assertEqual(self.mask(line), line)
+        self.assertEqual(self.mask(threadtime + "?code=abc123"), threadtime + "?code=***")
+
+    def test_diagnostics_named_like_a_credential_stay_readable(self):
+        for line in (
+            "AuthException: token expired, code=401",
+            "E TokenError: refresh failed, status=401",
+            '{"message":"Refresh token: expired","status":401}',
+            '{\\"message\\":\\"Refresh token: expired\\",\\"status\\":401}',
+            '{"message":"Refresh token: expired',
+            '{"error":"auth: invalid credentials","status":401}',
+            '{"error":"session: not found, retry"}',
+            "msg='Token: expired' status=401",
+            'msg="auth: failed" status=401',
+        ):
+            self.assertEqual(self.mask(line), line)
+        self.assertEqual(self.mask("AuthExceptionId: abc"), "AuthExceptionId: ***")
+
+    def test_a_header_inside_a_json_string_is_masked_to_the_end_of_that_string(self):
+        self.assertEqual(
+            self.mask('{"h":"Authorization: Basic abc","status":401}'), '{"h":"Authorization: ***","status":401}'
+        )
+        self.assertEqual(
+            self.mask('{"h":"Accept: */*, Cookie: a=b","n":1}'), '{"h":"Accept: */*, Cookie: ***","n":1}'
+        )
+        self.assertEqual(self.mask('{"h":"sent Authorization: Basic abc","n":1}'), '{"h":"sent Authorization: ***","n":1}')
+        self.assertEqual(self.mask('{"h":"X-Api-Key: k1","n":1}'), '{"h":"X-Api-Key: ***","n":1}')
+        self.assertEqual(
+            self.mask('{"raw":"Accept: */*\\r\\nAuthorization: Basic abc","n":1}'),
+            '{"raw":"Accept: */*\\r\\nAuthorization: ***","n":1}',
+        )
+        self.assertEqual(
+            self.mask('{"raw":"Accept: */*\\nCookie: a=b","n":1}'), '{"raw":"Accept: */*\\nCookie: ***","n":1}'
+        )
+        self.assertEqual(
+            self.mask('{\\"h\\":\\"Authorization: Basic abc\\",\\"n\\":1}'), '{\\"h\\":\\"Authorization: ***\\",\\"n\\":1}'
+        )
+        self.assertEqual(
+            self.mask('{"body":"{\\"h\\":\\"Cookie: a=b\\",\\"n\\":1}","ok":true}'),
+            '{"body":"{\\"h\\":\\"Cookie: ***\\",\\"n\\":1}","ok":true}',
+        )
+        self.assertEqual(
+            self.mask('{"a":"Cookie: a=b","b":"Authorization: Basic abc"}'),
+            '{"a":"Cookie: ***","b":"Authorization: ***"}',
+        )
+        self.assertEqual(self.mask('{"h":"Authorization: Basic ab'), '{"h":"Authorization: ***')
+        self.assertEqual(self.mask('{"h":"Cookie: a=b; Authorization: Basic x","n":1}'), '{"h":"Cookie: ***","n":1}')
+        self.assertEqual(self.mask('{"a":"b"} Authorization: Basic abc'), '{"a":"b"} Authorization: ***')
+
+    def test_an_escaped_line_break_or_tab_before_a_json_value(self):
+        self.assertEqual(self.mask('"{\\"password\\":\\t\\"sample\\"}"'), '"{\\"password\\":\\t\\"***\\"}"')
+        self.assertEqual(self.mask('"{\\"password\\"\\n:\\r\\n\\"sample\\"}"'), '"{\\"password\\"\\n:\\r\\n\\"***\\"}"')
+
+    def test_a_string_cut_before_its_closing_quote_is_masked_to_the_end(self):
+        self.assertEqual(self.mask('{"password":"abc def'), '{"password":"***"')
+        self.assertEqual(self.mask('{\\"password\\":\\"abc def'), '{\\"password\\":\\"***\\"')
+        self.assertEqual(self.mask("password='abc def"), "password='***'")
+        self.assertEqual(self.mask('password="abc def'), 'password="***"')
+
+    def test_an_object_under_a_credential_name_in_escaped_json(self):
+        self.assertEqual(
+            self.mask('{\\"token\\":{\\"a\\":\\"x}y\\",\\"b\\":\\"v\\"},\\"next\\":1}'), '{\\"token\\":***,\\"next\\":1}'
+        )
+
     def test_bearer_and_jwt_anywhere(self):
         self.assertEqual(self.mask("sent bearer abc.def-1 to the server"), "sent bearer *** to the server")
         self.assertEqual(self.mask("t eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig end"), "t *** end")
