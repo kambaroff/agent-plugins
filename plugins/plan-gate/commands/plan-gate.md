@@ -96,10 +96,26 @@ path. Never execute an unapproved plan.
 
 ## Step 4 — Execute
 
-Before the first change, write the baseline into the plan file under **Baseline**: the output of
-`git status --porcelain --untracked-files=all`, and the commit to compare against — what
-`git stash create` prints (a snapshot of the tracked files that touches neither the working tree, the
-index nor any ref), or `git rev-parse HEAD` when it prints nothing.
+Before the first change, write the baseline into the plan file under **Baseline** — once per plan. A
+plan that already has a **Baseline** section keeps it: on a second pass through the gate after a stopped
+step, and on `--resume`, do not take it again — what the executor has already changed would become part
+of the baseline and drop out of Step 5. If the commit recorded there is gone
+(`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so.
+
+The baseline is three things:
+
+- the output of `git status --porcelain --untracked-files=all`;
+- the commit to compare against: what `git stash create` prints — a snapshot of the tracked files that
+  touches neither the working tree, the index nor any ref. Only when it exits 0 and prints nothing (the
+  tracked files are clean) take `git rev-parse HEAD` instead;
+- a `<hash> <path>` line for every `??` file of that status — the snapshot does not hold untracked
+  files: `git ls-files --others --exclude-standard` lists them, and the same list piped into
+  `git hash-object --stdin-paths` prints their hashes in the same order, writing nothing to the
+  repository.
+
+Any of these commands exiting non-zero, or `git stash create` printing something that is not a commit
+id, is not a baseline: stop and say so, as in Context. Falling back to `HEAD` there would turn the
+person's own changes into the executor's.
 
 Launch the `executor` agent with: the plan file's path, the repository root, the approved steps (all,
 or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
@@ -117,13 +133,20 @@ exactly as the executor would — the gate has already happened.
 
 1. Run the plan's **Verify** commands yourself and read their output; a summary line is not evidence.
 2. Check the change against the plan — always, whatever `review` says. The change is what differs from
-   the baseline, not from `HEAD`: `git diff <baseline commit>` for tracked files, plus every file that
-   `git status --porcelain --untracked-files=all` lists as `??` and the baseline does not. `git diff`
-   does not show new files, so read each one; without `--untracked-files=all` a new directory is one
-   `?? dir/` line and the files in it are not listed. Changes already in the baseline are not the
-   executor's: they are neither outside the plan nor findings. A file that was untracked in the
-   baseline and that a step changes cannot be told apart from what was there before: read it whole,
-   and say so in the report.
+   the baseline, not from `HEAD`:
+   - tracked files: `git diff <baseline commit>`;
+   - untracked files: take the `??` paths and their hashes again, the same way as in Step 4, and
+     compare them with the baseline's lines in both directions. A path the baseline does not have is
+     new: `git diff` does not show new files, so read each one; without `--untracked-files=all` a new
+     directory is one `?? dir/` line and the files in it are not listed. A baseline path with another
+     hash was changed; a baseline path that is no longer listed was deleted, moved or added to the
+     index.
+
+   A file that was untracked in the baseline and is changed, deleted or moved now is part of the change
+   like any other: when no step names it, it is outside the plan. When a step does, what was in it
+   before cannot be shown — the baseline holds only its hash: read it whole, and say so in the report.
+   Changes already in the baseline are not the executor's: they are neither outside the plan nor
+   findings.
    Every step of the plan is in the change, nothing outside the plan is, each check gave the result the
    plan expects, the tests prove what the plan says they prove, and no debug output or commented-out
    code is left behind.

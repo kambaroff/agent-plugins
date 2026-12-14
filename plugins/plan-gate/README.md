@@ -18,7 +18,21 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.1
+Version: 0.2.2
+
+## What's New in 0.2.2
+
+- The baseline is taken once per plan: a plan that already has one keeps it on a second pass through
+  the gate and on `--resume`, so what the executor changed on the first pass stays in the check.
+- The baseline also holds the hash of every untracked file (`git hash-object`, nothing is written to
+  the repository). Step 5 compares paths and hashes in both directions, so an untracked file that was
+  there before the start and is changed, deleted or moved outside the plan is found.
+- `git rev-parse HEAD` replaces the snapshot only when `git stash create` exits 0 and prints nothing. A
+  failed baseline command stops the run instead of making the person's own changes look like the
+  executor's.
+
+**Migration:** a plan written by 0.2.1 has a baseline without hashes — on `--resume` its untracked
+files are compared by path only, as before. Step 4 asks before `git ls-files` and `git hash-object`.
 
 ## What's New in 0.2.1
 
