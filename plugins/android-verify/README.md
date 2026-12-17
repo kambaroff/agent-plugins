@@ -17,7 +17,22 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.4
+Version: 0.2.5
+
+## What's New in 0.2.5
+
+- `log-mask.py` reads a list of `name=value` parameters only after `Digest` and `MAC`. After `Bearer`,
+  `Basic`, `Token`, `Negotiate` and `NTLM` the credential is one word or a quoted value again, as in
+  0.2.3: `authorization=Basic ZGVtbzpzYW1wbGU= pending, code=401` keeps `pending, code=401`, and
+  `authorization=Bearer ab=c)def123 next` is masked up to `next`.
+- In a `Digest` or `MAC` list every value is masked, whatever it holds: a quoted one whole, in single
+  quotes too (`response='…'`); an unquoted one (`uri=/api/x`, `mac=bhCQ/XTVyfj5c=`) up to a space, to a
+  comma the next `name=` follows, or to a bracket that closes the map or call around the credential.
+  0.2.4 stopped at the first value it could not read and left the rest of the list open. A map entry
+  that follows the list without brackets of its own (`{Authorization=Digest …, Accept=*/*}`) reads as one
+  more parameter and is masked with it.
+- Brackets inside a quoted value no longer count when the mask decides which closing brackets stay:
+  `{authorization=[Bearer "a(b"]}, accept=1` keeps its `}`.
 
 ## What's New in 0.2.4
 

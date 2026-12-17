@@ -565,10 +565,47 @@ class LogMaskTest(unittest.TestCase):
         )
         self.assertEqual(
             self.mask('headers={Authorization=Digest username="ann", response="66a0", Accept=*/*}'),
-            "headers={Authorization=***, Accept=*/*}",
+            "headers={Authorization=***}",
         )
         self.assertEqual(self.mask('{authorization=[Digest username="ann", response="66a0'), "{authorization=***")
         self.assertEqual(self.mask("{authorization=[NTLM TlRMTVNTUAABAAAAB4IIog==]}"), "{authorization=***}")
+
+    def test_digest_and_mac_values_are_masked_whatever_they_hold(self):
+        self.assertEqual(self.mask("authorization=MAC id=h480, ts=13, mac=bhCQ/XTVyfj5c="), "authorization=***")
+        self.assertEqual(self.mask('authorization=Digest username="ann", uri=/api/x, response="66a0f"'), "authorization=***")
+        self.assertEqual(self.mask("authorization=MAC id=h480, mac=bhCQXTVyfj5c= next"), "authorization=*** next")
+        self.assertEqual(self.mask("authorization=Digest username='ann', response='66a0' next"), "authorization=*** next")
+        self.assertEqual(self.mask('authorization=digest username="a", response="b"'), "authorization=***")
+        self.assertEqual(self.mask("authorization=MAC id=1, mac=ab,cd next"), "authorization=*** next")
+        self.assertEqual(
+            self.mask('{authorization=[Digest username="ann", uri=/a, response=66a0], accept=[*/*]}'),
+            "{authorization=***, accept=[*/*]}",
+        )
+        self.assertEqual(self.mask("Login(authorization=MAC id=1, mac=p)w) done"), "Login(authorization=***) done")
+        self.assertEqual(self.mask("Login(authorization=MAC mac=a(b), id=1) done"), "Login(authorization=***) done")
+        self.assertEqual(self.mask("authorization=Digest a=x) next"), "authorization=*** next")
+        self.assertEqual(self.mask('authorization=Digest username="a", then more'), "authorization=***, then more")
+        self.assertEqual(
+            self.mask('authorization=[Digest username="a", response="b"], accept=[*/*]'), "authorization=***, accept=[*/*]"
+        )
+        self.assertEqual(
+            self.mask('authorization=[Digest username="a", nc=01], accept=[*/*]'), "authorization=***, accept=[*/*]"
+        )
+        self.assertEqual(self.mask("authorization=MAC mac=ab), id=1, ts=2"), "authorization=***")
+
+    def test_only_digest_and_mac_take_a_parameter_list(self):
+        self.assertEqual(self.mask("authorization=Bearer ab=c)def123 next"), "authorization=*** next")
+        self.assertEqual(self.mask("{authorization=[Token k=v]x9secret]}"), "{authorization=***}")
+        self.assertEqual(
+            self.mask("authorization=Basic ZGVtbzpzYW1wbGU= pending, code=401"), "authorization=*** pending, code=401"
+        )
+
+    def test_brackets_inside_quotes_do_not_count(self):
+        self.assertEqual(self.mask('{authorization=[Bearer "a(b"]}, accept=1'), "{authorization=***}, accept=1")
+        self.assertEqual(
+            self.mask('{authorization=[Digest username="a(b", response="c"]}, accept=1'), "{authorization=***}, accept=1"
+        )
+        self.assertEqual(self.mask("{authorization=[Basic 'x[y'], n=1}"), "{authorization=***, n=1}")
 
     def test_a_header_right_after_a_colon_or_a_quote(self):
         threadtime = "12-14 10:00:00.000  1234  5678 D "

@@ -26,11 +26,13 @@ tag is called; in the message only values are replaced with `***`:
 - the value of a `name=value` pair whose name is a credential, quoted or not, and
   `code` after `?` or `&`. An unquoted value runs to the next `& ; ,`, space,
   quote or angle bracket; a closing bracket at its end stays only when it closes
-  a bracket opened earlier in the message; after an authorization scheme
-  (`Bearer`, `Basic`, `Digest`, `Negotiate`, `NTLM`, `Token`, `MAC`) the next
-  word, a quoted value or a list of `name=value` parameters
-  (`Digest username="...", response="..."`) is masked with it. A query inside
-  another pair's value (`url=...?code=...`) is checked pair by pair;
+  a bracket opened earlier in the message (brackets inside quotes do not
+  count); after an authorization scheme (`Bearer`, `Basic`, `Negotiate`,
+  `NTLM`, `Token`) the next word or a quoted value is masked with it, after
+  `Digest` and `MAC` the whole list of `name=value` parameters: a quoted value
+  whole, an unquoted one to a space, to a comma the next `name=` follows, or to
+  a bracket that closes the map or call around it. A query inside another
+  pair's value (`url=...?code=...`) is checked pair by pair;
 - `Bearer <value>` anywhere;
 - by shape: a JWT, a long random-looking string (32 or more letters, digits and
   `+=_-` with upper and lower case and a digit, or 32 or more hex digits), and a
@@ -57,8 +59,9 @@ PAIR_KEY = re.compile(r"(?:^|(?<=[?&;,\s(\[{\"']))([A-Za-z_][A-Za-z0-9_.-]{0,63}
 UNQUOTED_PAIR_VALUE = re.compile(r"[^&;,\s\"'<>]*")
 AUTH_SCHEME = re.compile(r"(?i)[(\[{]*(?:bearer|basic|digest|negotiate|ntlm|token|mac)")
 SCHEME_GAP = re.compile(r"[ \t]+")
+PARAM_SCHEME = re.compile(r"(?i)[(\[{]*(?:digest|mac)")
 AUTH_PARAM_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]*=[ \t]*")
-AUTH_PARAM_TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+(?=[ \t]*(?:[,)\]}]|$))")
+AUTH_PARAM_NEXT = re.compile(r",[ \t]*[A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]*=")
 AUTH_PARAM_GAP = re.compile(r"[ \t]*,[ \t]*")
 CLOSERS = re.compile(r"[)\]}]*")
 SCALAR = re.compile(r"[^,}\]\s\\]*")
@@ -216,22 +219,48 @@ def open_brackets(text):
     return depth
 
 
-def auth_params_end(text, pos):
-    """End of the name=value parameters after an authorization scheme (Digest, MAC) at pos; pos if there are none."""
-    end = pos
+def without_spans(text, start, end, spans):
+    """text[start:end] without the spans (start, end) in it."""
+    parts, pos = [], start
+    for a, b in spans:
+        if a >= end:
+            break
+        parts.append(text[pos:a])
+        pos = max(pos, min(b, end))
+    parts.append(text[pos:end])
+    return "".join(parts)
+
+
+def param_value_end(text, i, opened):
+    """End of an unquoted Digest or MAC parameter value at i: a space, a comma the next name= follows, or a
+    closing bracket at the end of the value that closes one of the opened brackets before the credential."""
+    inner = 0
+    while i < len(text):
+        c = text[i]
+        if c in " \t" or (c == "," and AUTH_PARAM_NEXT.match(text, i)):
+            break
+        if c in "([{":
+            inner += 1
+        elif c in ")]}":
+            if inner:
+                inner -= 1
+            elif opened and (i + 1 == len(text) or text[i + 1] in " \t,)]}"):
+                break
+        i += 1
+    return i
+
+
+def auth_params_end(text, pos, opened, quoted):
+    """End of the name=value parameters of a Digest or MAC credential at pos; quoted values go to quoted."""
     while True:
-        name = AUTH_PARAM_NAME.match(text, pos)
-        if not name:
-            return end
-        if text.startswith('"', name.end()):
-            end = string_end(text, name.end(), '"')
+        at = AUTH_PARAM_NAME.match(text, pos).end()
+        if text.startswith(('"', "'"), at):
+            end = string_end(text, at, text[at])
+            quoted.append((at, end))
         else:
-            token = AUTH_PARAM_TOKEN.match(text, name.end())
-            if not token:
-                return end
-            end = token.end()
+            end = param_value_end(text, at, opened)
         gap = AUTH_PARAM_GAP.match(text, end)
-        if not gap:
+        if not gap or not AUTH_PARAM_NAME.match(text, gap.end()):
             return end
         pos = gap.end()
 
@@ -239,17 +268,21 @@ def auth_params_end(text, pos):
 def unquoted_end(text, start, before):
     """End of the unquoted value of a credential pair that starts at start; before is the masked text up to it."""
     end = start + len(UNQUOTED_PAIR_VALUE.match(text, start).group(0))
+    quoted = []
     gap = SCHEME_GAP.match(text, end)
     if gap and AUTH_SCHEME.fullmatch(text, start, end):
         rest = gap.end()
         if text.startswith(('"', "'"), rest):
             end = string_end(text, rest, text[rest])
+            quoted.append((rest, end))
+        elif PARAM_SCHEME.fullmatch(text, start, end) and AUTH_PARAM_NAME.match(text, rest):
+            end = auth_params_end(text, rest, open_brackets(before) + open_brackets(text[start:rest]), quoted)
         else:
-            more = auth_params_end(text, rest) - rest or len(UNQUOTED_PAIR_VALUE.match(text, rest).group(0))
+            more = len(UNQUOTED_PAIR_VALUE.match(text, rest).group(0))
             end = rest + more if more else end
         end += len(CLOSERS.match(text, end).group(0))
     body = start + len(text[start:end].rstrip(")]}"))
-    spare = max(0, end - body - open_brackets(text[start:body]))
+    spare = max(0, end - body - open_brackets(without_spans(text, start, body, quoted)))
     return end - min(spare, open_brackets(before))
 
 
