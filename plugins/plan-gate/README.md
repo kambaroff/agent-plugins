@@ -18,7 +18,21 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.2
+Version: 0.2.3
+
+## What's New in 0.2.3
+
+- Untracked files are listed and hashed from the repository root (`git -C "<root>" ls-files …`,
+  `git -C "<root>" hash-object --stdin-paths`). Run from a subdirectory, 0.2.2 missed untracked files
+  elsewhere in the repository, and `hash-object` either failed on a path (a false stop) or hashed
+  another file of the same name.
+- The baseline records `HEAD`. When it is kept — a second pass through the gate, `--resume` — and
+  `HEAD` has moved since (a pull, a commit, a branch switch), the command stops and asks instead of
+  counting those commits as the executor's change outside the plan and sending them to the executor to
+  undo.
+
+**Migration:** a plan written by 0.2.2 has no `HEAD` in its baseline — on `--resume` the command says
+so and asks whether anything was pulled, committed or switched since.
 
 ## What's New in 0.2.2
 

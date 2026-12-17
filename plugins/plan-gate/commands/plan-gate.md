@@ -100,18 +100,28 @@ Before the first change, write the baseline into the plan file under **Baseline*
 plan that already has a **Baseline** section keeps it: on a second pass through the gate after a stopped
 step, and on `--resume`, do not take it again — what the executor has already changed would become part
 of the baseline and drop out of Step 5. If the commit recorded there is gone
-(`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so.
+(`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so. If `git rev-parse HEAD` is
+not the `HEAD` recorded there, stop and ask: a pull, a commit or a branch switch since then would show
+up in Step 5 as the executor's change, outside the plan, and go to the executor to undo. The person
+either goes back to the recorded `HEAD`, or has the baseline taken again — then what the executor
+changed before is no longer checked, and the report says so. A baseline written before 0.2.3 has no
+`HEAD`: say so, and ask whether anything was pulled, committed or switched since.
 
-The baseline is three things:
+The baseline is four things:
 
+- `HEAD`: what `git rev-parse HEAD` prints;
 - the output of `git status --porcelain --untracked-files=all`;
 - the commit to compare against: what `git stash create` prints — a snapshot of the tracked files that
   touches neither the working tree, the index nor any ref. Only when it exits 0 and prints nothing (the
-  tracked files are clean) take `git rev-parse HEAD` instead;
+  tracked files are clean) take that `HEAD` instead;
 - a `<hash> <path>` line for every `??` file of that status — the snapshot does not hold untracked
-  files: `git ls-files --others --exclude-standard` lists them, and the same list piped into
-  `git hash-object --stdin-paths` prints their hashes in the same order, writing nothing to the
-  repository.
+  files: `git -C "<root>" ls-files --others --exclude-standard` lists them, and the same list piped into
+  `git -C "<root>" hash-object --stdin-paths` prints their hashes in the same order, writing nothing to
+  the repository. `<root>` is what `git rev-parse --show-toplevel` prints: run from the root, both see
+  the whole repository and the paths are the ones `git status` prints. From a subdirectory `ls-files`
+  lists only that subdirectory, with paths from it, and `hash-object` then fails on a path or hashes
+  another file of the same name; `-- :/` lists everything, but as `../…`, which `hash-object` does not
+  open either.
 
 Any of these commands exiting non-zero, or `git stash create` printing something that is not a commit
 id, is not a baseline: stop and say so, as in Context. Falling back to `HEAD` there would turn the
@@ -135,10 +145,10 @@ exactly as the executor would — the gate has already happened.
 2. Check the change against the plan — always, whatever `review` says. The change is what differs from
    the baseline, not from `HEAD`:
    - tracked files: `git diff <baseline commit>`;
-   - untracked files: take the `??` paths and their hashes again, the same way as in Step 4, and
-     compare them with the baseline's lines in both directions. A path the baseline does not have is
-     new: `git diff` does not show new files, so read each one; without `--untracked-files=all` a new
-     directory is one `?? dir/` line and the files in it are not listed. A baseline path with another
+   - untracked files: take the `??` paths and their hashes again, the same way as in Step 4 (from the
+     root), and compare them with the baseline's lines in both directions. A path the baseline does not
+     have is new: `git diff` does not show new files, so read each one; without `--untracked-files=all` a
+     new directory is one `?? dir/` line and the files in it are not listed. A baseline path with another
      hash was changed; a baseline path that is no longer listed was deleted, moved or added to the
      index.
 
