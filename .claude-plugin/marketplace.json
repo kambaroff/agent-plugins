@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "android-verify",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "description": "Verify Android changes on an emulator or device over plain adb — build identity check, a person signs in, scenario driven from uiautomator dumps, screenshots and backend responses in the report — and run Gradle with its output read through a summary instead of the raw log.",
       "source": "./plugins/android-verify",
       "author": {
@@ -20,7 +20,7 @@
     },
     {
       "name": "plan-gate",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "description": "Plan, approve, execute, verify: the plan is written and shown first, nothing changes until a person approves it, an executor agent on a cheaper model carries it out, and the diff is checked against the plan before the report.",
       "source": "./plugins/plan-gate",
       "author": {

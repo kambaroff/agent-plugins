@@ -17,7 +17,18 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.3
+Version: 0.2.4
+
+## What's New in 0.2.4
+
+- `log-mask.py`: after an authorization scheme in a `name=value` pair, a list of parameters is masked
+  with it (`{authorization=[Digest username="…", realm="…", response="…"]}`, `MAC id="…", mac="…"`);
+  0.2.3 masked `Digest username=` and left the rest. A map entry right after such a list that reads as
+  one more parameter (`…, response="…", Content-Length=12}`) is masked with it.
+- A closing bracket after a quoted value that follows a scheme is treated as after an unquoted one:
+  `{authorization=[Bearer "a b"]}` → `{authorization=***}`, not `{authorization=***]}`.
+- Tests for every authorization scheme (`Bearer`, `Basic`, `Digest`, `Negotiate`, `NTLM`, `Token`,
+  `MAC`) and for a quoted value after a scheme, single quotes included.
 
 ## What's New in 0.2.3
 

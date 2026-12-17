@@ -538,6 +538,38 @@ class LogMaskTest(unittest.TestCase):
         self.assertEqual(self.mask("authorization=Bearer , next"), "authorization=*** , next")
         self.assertEqual(self.mask("token=abc def"), "token=*** def")
 
+    def test_every_authorization_scheme_masks_the_word_after_it(self):
+        for scheme in ("Bearer", "Basic", "Digest", "Negotiate", "NTLM", "Token", "MAC", "token", "NEGOTIATE"):
+            with self.subTest(scheme=scheme):
+                self.assertEqual(self.mask("{authorization=[%s abc123]}" % scheme), "{authorization=***}")
+                self.assertEqual(self.mask("authorization=%s abc123 next" % scheme), "authorization=*** next")
+        self.assertEqual(self.mask("authorization=Tokens abc123 next"), "authorization=*** abc123 next")
+
+    def test_a_quoted_value_after_a_scheme_is_masked_whole(self):
+        self.assertEqual(self.mask("authorization=Basic 'dXNl cjpw' next"), "authorization=*** next")
+        self.assertEqual(self.mask('authorization=Token "a b" next'), "authorization=*** next")
+        self.assertEqual(self.mask("{authorization=[Bearer 'a b'], accept=[*/*]}"), "{authorization=***, accept=[*/*]}")
+        self.assertEqual(self.mask("authorization=Basic 'dXNl cjpw"), "authorization=***")
+
+    def test_parameters_after_a_scheme_are_masked_with_it(self):
+        self.assertEqual(
+            self.mask('{authorization=[Digest username="ann", realm="r", nonce="n1", response="6629fae4"], accept=[*/*]}'),
+            "{authorization=***, accept=[*/*]}",
+        )
+        self.assertEqual(
+            self.mask('{authorization=[MAC id="h480djs93hd8", ts="1336363200", mac="bhCQXTVyfj5c="]}'),
+            "{authorization=***}",
+        )
+        self.assertEqual(
+            self.mask('authorization=Digest qop=auth, nc=00000001, response="66a0" next'), "authorization=*** next"
+        )
+        self.assertEqual(
+            self.mask('headers={Authorization=Digest username="ann", response="66a0", Accept=*/*}'),
+            "headers={Authorization=***, Accept=*/*}",
+        )
+        self.assertEqual(self.mask('{authorization=[Digest username="ann", response="66a0'), "{authorization=***")
+        self.assertEqual(self.mask("{authorization=[NTLM TlRMTVNTUAABAAAAB4IIog==]}"), "{authorization=***}")
+
     def test_a_header_right_after_a_colon_or_a_quote(self):
         threadtime = "12-14 10:00:00.000  1234  5678 D "
         self.assertEqual(self.mask("headers:Authorization: Basic abc"), "headers:Authorization: ***")
