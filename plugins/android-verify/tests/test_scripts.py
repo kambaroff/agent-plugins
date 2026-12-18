@@ -600,6 +600,46 @@ class LogMaskTest(unittest.TestCase):
             self.mask("authorization=Basic ZGVtbzpzYW1wbGU= pending, code=401"), "authorization=*** pending, code=401"
         )
 
+    def test_a_quoted_parameter_list_after_any_scheme(self):
+        self.assertEqual(self.mask('authorization=Token token="abc123", nonce="def456"'), "authorization=***")
+        self.assertEqual(
+            self.mask('headers={Authorization=Token token="abc123", Accept=*/*}'), "headers={Authorization=***, Accept=*/*}"
+        )
+        self.assertEqual(self.mask('authorization=Token id="k1", mac="sigvalue"'), "authorization=***")
+        self.assertEqual(self.mask('{Authorization=[Token token="abc123"]}'), "{Authorization=***}")
+        self.assertEqual(self.mask("authorization=Bearer token='x y' next"), "authorization=*** next")
+        self.assertEqual(
+            self.mask('authorization=Token token="a", expires=10 next'), "authorization=***, expires=10 next"
+        )
+
+    def test_an_unquoted_value_ends_at_a_string_or_a_separator(self):
+        self.assertEqual(
+            self.mask('{"message":"authorization=Digest nc=01","status":401}'),
+            '{"message":"authorization=***","status":401}',
+        )
+        self.assertEqual(
+            self.mask('{\\"message\\":\\"authorization=Digest nc=01\\",\\"status\\":401}'),
+            '{\\"message\\":\\"authorization=***\\",\\"status\\":401}',
+        )
+        for separator in ";&":
+            line = "headers={authorization=MAC mac=demo}%sstatus=401" % separator
+            self.assertEqual(self.mask(line), "headers={authorization=***}%sstatus=401" % separator)
+
+    def test_an_unquoted_value_with_spaces(self):
+        self.assertEqual(
+            self.mask("authorization=Digest username=ann, realm=My Realm, nonce=abc, response=66a0f1"), "authorization=***"
+        )
+        self.assertEqual(self.mask("{authorization=[Digest realm=My Realm]}, n=1"), "{authorization=***}, n=1")
+        self.assertEqual(self.mask("authorization=MAC mac=a(b c)d next"), "authorization=*** next")
+        self.assertEqual(self.mask("authorization=MAC mac=ab next more"), "authorization=*** next more")
+        self.assertEqual(
+            self.mask('{"h":"{authorization=MAC realm=My Realm}","n":1}'), '{"h":"{authorization=***}","n":1}'
+        )
+        self.assertEqual(
+            self.mask('{\\"h\\":\\"{authorization=MAC realm=My Realm}\\",\\"n\\":1}'),
+            '{\\"h\\":\\"{authorization=***}\\",\\"n\\":1}',
+        )
+
     def test_brackets_inside_quotes_do_not_count(self):
         self.assertEqual(self.mask('{authorization=[Bearer "a(b"]}, accept=1'), "{authorization=***}, accept=1")
         self.assertEqual(

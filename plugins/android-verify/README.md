@@ -17,7 +17,21 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.5
+Version: 0.2.6
+
+## What's New in 0.2.6
+
+- After `Token`, `Bearer` and the other one-word schemes a list of quoted parameters is masked whole:
+  `authorization=Token token="…", nonce="…"` (the Rails form) → `authorization=***`; 0.2.5 masked only
+  `token=` and left the quoted values open. The list ends before the first value without quotes, so
+  `headers={Authorization=Token token="…", Accept=*/*}` keeps `Accept=*/*`, and
+  `authorization=Basic ZGVtbzpzYW1wbGU= pending, code=401` still keeps `pending, code=401`.
+- An unquoted `Digest` or `MAC` value ends at a quote, so the closing quote of a JSON string and what
+  follows it stay (`{"message":"authorization=Digest nc=01","status":401}`); a closing bracket followed
+  by `;` or `&` ends it too (`headers={authorization=MAC mac=…};status=401`).
+- An unquoted value with spaces is masked whole while the words after the space run on to the next
+  `, name=` or to the bracket that closes the map around the credential (`realm=My Realm, nonce=…`). A
+  word after the list (`mac=… next`) stays readable.
 
 ## What's New in 0.2.5
 

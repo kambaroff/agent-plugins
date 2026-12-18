@@ -199,10 +199,11 @@ quote and inside a JSON string only `Authorization`, `Cookie` and hyphenated hea
 error text like `"token: expired"` stays; JSON fields named like a credential (token, password, secret,
 session, otp, pin, …) — a string with its escapes, an object or array whole — with fields nested under
 other names checked one by one; `name=value` pairs named like a credential, quoted or not, up to the
-next separator, and after an authorization scheme the credentials with it — one word or a quoted value
-(`Token …`, `Basic …`), and after `Digest` and `MAC` the whole `name=value` list, whatever the values
-hold; `code` in a query string, also inside another value; JWTs, long random-looking strings and runs of
-12+ digits. So an `invalid_token` error, a `401`, an `AuthException: …`
+next separator, and after an authorization scheme the credentials with it — one word, a quoted value or a
+list of quoted values (`Token …`, `Basic …`, `Token token="…", nonce="…"`), and after `Digest` and `MAC`
+the whole `name=value` list, an unquoted value with spaces up to the next `, name=` or the bracket that
+closes the map around it; `code` in a query string, also inside another value; JWTs, long random-looking
+strings and runs of 12+ digits. So an `invalid_token` error, a `401`, an `AuthException: …`
 line or a request to `/token` stays readable.
 It masks by name and by shape, nothing more: a credential under another name, a short one, or a piece
 of a body the logger split across lines can pass, so read the output as unfiltered.
