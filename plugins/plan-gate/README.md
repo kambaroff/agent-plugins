@@ -18,7 +18,23 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.3
+Version: 0.2.4
+
+## What's New in 0.2.4
+
+- Commits the executor makes when the plan lets it commit no longer stop a second pass through the gate
+  or `--resume`. The executor reports its commits, plan-gate writes them into the plan file under
+  **Executor commits**, and a moved `HEAD` is fine when the recorded one is an ancestor of it and every
+  commit since then is on that list. A pull, someone else's commit, a branch switch or a rebase still
+  stops and asks.
+  When the executor committed, `/review` in Step 5 runs on the branch, not only on uncommitted work.
+- With a baseline written before 0.2.3 (no `HEAD` in it) Step 5 does not compare untracked files: such
+  a baseline may list them relative to the directory that run started in, and each file would look
+  both new and deleted. The `??` files a step names are read, the rest are listed in the report as not
+  checked, and none of them goes to the executor.
+
+**Migration:** a plan written by 0.2.3 has no **Executor commits** section — if the executor committed
+in it, `--resume` stops at the moved `HEAD` and asks, as in 0.2.3.
 
 ## What's New in 0.2.3
 

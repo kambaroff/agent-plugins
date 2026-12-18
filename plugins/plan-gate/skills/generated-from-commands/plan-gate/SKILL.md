@@ -103,12 +103,21 @@ Before the first change, write the baseline into the plan file under **Baseline*
 plan that already has a **Baseline** section keeps it: on a second pass through the gate after a stopped
 step, and on `--resume`, do not take it again — what the executor has already changed would become part
 of the baseline and drop out of Step 5. If the commit recorded there is gone
-(`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so. If `git rev-parse HEAD` is
-not the `HEAD` recorded there, stop and ask: a pull, a commit or a branch switch since then would show
-up in Step 5 as the executor's change, outside the plan, and go to the executor to undo. The person
-either goes back to the recorded `HEAD`, or has the baseline taken again — then what the executor
-changed before is no longer checked, and the report says so. A baseline written before 0.2.3 has no
-`HEAD`: say so, and ask whether anything was pulled, committed or switched since.
+(`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so.
+
+If `git rev-parse HEAD` is not the `HEAD` recorded there, go on only when every commit since then is the
+executor's: the recorded `HEAD` is an ancestor of the current one (`git merge-base --is-ancestor
+<recorded HEAD> HEAD` exits 0), and each commit that `git rev-list <recorded HEAD>..HEAD` prints is listed
+under **Executor commits** in the plan file. Such commits do not get in the way of Step 5:
+`git diff <baseline commit>` compares the working tree with the baseline, committed or not. Anything
+else — a pull, someone else's commit, a branch switch, a rebase — stop and ask: it would show up in
+Step 5 as the executor's change, outside the plan, and go to the executor to undo. The person either goes
+back to the recorded `HEAD`, or has the baseline taken again — then what the executor changed before is
+no longer checked, and the report says so.
+
+A baseline written before 0.2.3 has no `HEAD`: say so, and ask whether anything was pulled, committed or
+switched since. Its untracked-file lines may be relative to the directory that run started in, so Step 5
+does not compare untracked files with it.
 
 The baseline is four things:
 
@@ -134,13 +143,17 @@ Launch the `executor` agent with: the plan file's path, the repository root, the
 or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
 that touch disjoint files may run in parallel; anything else runs in order.
 
-The executor reports per step: done or stopped, files changed, commands run and their result, and every
-deviation. A stopped step comes back to you, not to a retry: decide whether the plan was wrong (revise
+The executor reports per step: done or stopped, files changed, commands run and their result, the
+commits it made when the plan lets it commit, and every deviation. After every run, write each commit it
+reports (hash and step) into the plan file under **Executor commits** — on a later pass or `--resume`
+that list is what tells its commits from anyone else's; a commit the report does not name is not the
+executor's. A stopped step comes back to you, not to a retry: decide whether the plan was wrong (revise
 it and go through the gate again for that part) or the executor misread it (send it back with the
 clarification).
 
 No Agent tool (Codex): carry out the approved steps yourself in this session, holding to the plan
-exactly as the executor would — the gate has already happened.
+exactly as the executor would — the gate has already happened; the commits you make go under
+**Executor commits** the same way.
 
 ## Step 5 — Verify against the plan
 
@@ -153,7 +166,10 @@ exactly as the executor would — the gate has already happened.
      have is new: `git diff` does not show new files, so read each one; without `--untracked-files=all` a
      new directory is one `?? dir/` line and the files in it are not listed. A baseline path with another
      hash was changed; a baseline path that is no longer listed was deleted, moved or added to the
-     index.
+     index. With a baseline written before 0.2.3 (no `HEAD` in it) do not compare untracked files: its
+     paths can be relative to the directory that run started in, and every file would look both new and
+     deleted. Read the `??` files a step names, list the others in the report as not checked, and send
+     none of them to the executor.
 
    A file that was untracked in the baseline and is changed, deleted or moved now is part of the change
    like any other: when no step names it, it is outside the plan. When a step does, what was in it
@@ -165,7 +181,8 @@ exactly as the executor would — the gate has already happened.
    code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
-     uncommitted work (or the branch); without it, or when `/review` fails, review inline;
+     uncommitted work (on the branch, when the executor committed); without it, or when `/review`
+     fails, review inline;
    - `review: inline` — always inline.
    Note which review actually ran, and why, for the report.
 4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
@@ -178,6 +195,8 @@ exactly as the executor would — the gate has already happened.
 - verification commands and their results;
 - the check against the plan, and which review ran (`/review`, or inline and why);
 - the baseline, when the tree was not clean before Step 4: those changes were left as they were;
+- the executor's commits, when the plan let it commit; untracked files that were not checked against an
+  older baseline;
 - review findings and what became of them;
 - deviations from the plan, and why;
 - what is left for the person. Committing, pushing and opening a PR/MR are theirs unless the plan says

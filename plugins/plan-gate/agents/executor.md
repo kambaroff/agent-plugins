@@ -31,4 +31,5 @@ make exactly the changes the plan describes and to say plainly where that was no
 ## Report
 
 Return, per step: done or stopped (with the reason), the files changed, the commands you ran and their
-result. Then a list of every deviation from the plan, however small — an empty list means none.
+result, and the commits you made for it (hash), when the plan lets you commit. Then a list of every
+deviation from the plan, however small — an empty list means none.
