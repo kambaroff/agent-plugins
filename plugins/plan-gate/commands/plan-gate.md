@@ -140,17 +140,30 @@ Launch the `executor` agent with: the plan file's path, the repository root, the
 or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
 that touch disjoint files may run in parallel; anything else runs in order.
 
-The executor reports per step: done or stopped, files changed, commands run and their result, the
-commits it made when the plan lets it commit, and every deviation. After every run, write each commit it
-reports (hash and step) into the plan file under **Executor commits** — on a later pass or `--resume`
-that list is what tells its commits from anyone else's; a commit the report does not name is not the
-executor's. A stopped step comes back to you, not to a retry: decide whether the plan was wrong (revise
-it and go through the gate again for that part) or the executor misread it (send it back with the
-clarification).
+The executor reports per step: done or stopped, files changed, commands run and their result, every
+commit it made, and every deviation. A stopped step comes back to you, not to a retry: decide whether the
+plan was wrong (revise it and go through the gate again for that part) or the executor misread it (send
+it back with the clarification).
+
+Commits are taken from git, not from the report. Before every run — a fix round of Step 5 too, parallel
+slices together as one run — note what `git rev-parse HEAD` prints; after it, `git rev-list <HEAD before
+the run>..HEAD` prints the commits that appeared. One of them goes into the plan file under **Executor
+commits** (hash and step) only when all of this holds:
+
+- the plan lets the executor commit in that step, and the report names the commit;
+- `git reflog show --format='%H %gs' HEAD` has it as `commit: …` or `commit (amend): …`: made in this
+  clone. A commit that came with a pull, a merge or a branch switch has no such line, whatever the report
+  says;
+- `git show --name-only --format= <hash>` prints only files the step names.
+
+On a later pass or `--resume` that list is what tells the executor's commits from anyone else's. Any other
+commit of the run is a deviation, and so is a reported commit that `git rev-list` does not print, or a
+`HEAD` from before the run that is no longer an ancestor of the current one: do not list it, do not undo
+it, and name it in the report with the reason.
 
 No Agent tool (Codex): carry out the approved steps yourself in this session, holding to the plan
-exactly as the executor would — the gate has already happened; the commits you make go under
-**Executor commits** the same way.
+exactly as the executor would — the gate has already happened; the commits you make go through the same
+check and under **Executor commits**.
 
 ## Step 5 — Verify against the plan
 
@@ -166,7 +179,9 @@ exactly as the executor would — the gate has already happened; the commits you
      index. With a baseline written before 0.2.3 (no `HEAD` in it) do not compare untracked files: its
      paths can be relative to the directory that run started in, and every file would look both new and
      deleted. Read the `??` files a step names, list the others in the report as not checked, and send
-     none of them to the executor.
+     none of them to the executor. List the baseline's own `??` paths there too, as they are written: a
+     file that was deleted or moved since is no longer in the current status, and only the baseline still
+     names it.
 
    A file that was untracked in the baseline and is changed, deleted or moved now is part of the change
    like any other: when no step names it, it is outside the plan. When a step does, what was in it
@@ -178,12 +193,18 @@ exactly as the executor would — the gate has already happened; the commits you
    code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
-     uncommitted work (on the branch, when the executor committed); without it, or when `/review`
-     fails, review inline;
-   - `review: inline` — always inline.
+     uncommitted work. When `git rev-list <recorded HEAD>..HEAD` prints anything, run
+     `/review --base <recorded HEAD>` as well: with `--base` it reads commits only, without it
+     uncommitted work and new files only, so neither covers the change alone. The base is the `HEAD` in
+     the baseline, not the target branch — the person's earlier commits are not under review. Drop a
+     finding on a commit that the uncommitted work has already fixed. Without the plugin, when `/review`
+     fails, or when there are commits and the baseline has no `HEAD`, review inline;
+   - `review: inline` — always inline: `git diff <baseline commit>`, which holds committed and uncommitted
+     changes alike, and the new untracked files.
    Note which review actually ran, and why, for the report.
 4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
-   was already in the baseline goes to the report instead. At most two rounds; whatever is left after
+   was already in the baseline, or in a commit that is not under **Executor commits**, goes to the
+   report instead. At most two rounds; whatever is left after
    that goes into the report instead of a third round.
 
 ## Step 6 — Report
@@ -192,8 +213,10 @@ exactly as the executor would — the gate has already happened; the commits you
 - verification commands and their results;
 - the check against the plan, and which review ran (`/review`, or inline and why);
 - the baseline, when the tree was not clean before Step 4: those changes were left as they were;
-- the executor's commits, when the plan let it commit; untracked files that were not checked against an
-  older baseline;
+- the executor's commits, when the plan let it commit; every other commit that appeared during a run, and
+  why it is not counted as the executor's;
+- untracked files that were not checked against an older baseline, the ones only that baseline names
+  included;
 - review findings and what became of them;
 - deviations from the plan, and why;
 - what is left for the person. Committing, pushing and opening a PR/MR are theirs unless the plan says

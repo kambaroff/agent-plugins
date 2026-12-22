@@ -18,7 +18,22 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.4
+Version: 0.2.5
+
+## What's New in 0.2.5
+
+- The review in Step 5 covers the whole change when the executor committed. `/review` on the branch read
+  commits only and named no base; now `/review --base <recorded HEAD>` reads the commits and a second
+  `/review` the uncommitted work and new files. An inline review goes over `git diff <baseline commit>`.
+- The executor's commits are checked against git after every run (`git rev-list`, `git reflog`,
+  `git show --name-only`), not taken from its report. A commit the plan did not allow, one the report does
+  not name, or a pulled one the report claims is a deviation: it goes to the report and not under
+  **Executor commits**, so the next `--resume` stops and asks about it.
+- With a baseline written before 0.2.3 the report also lists the untracked files that baseline names: one
+  that was deleted or moved since is not in the current status and dropped out of the report in 0.2.4.
+
+**Migration:** none for plans written by 0.2.4. Step 4 asks before `git rev-list`, `git reflog` and
+`git show`, like every git command beyond `git status` / `git rev-parse`.
 
 ## What's New in 0.2.4
 
