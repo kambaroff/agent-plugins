@@ -17,7 +17,24 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.6
+Version: 0.2.7
+
+## What's New in 0.2.7
+
+- `log-mask.py` no longer fails on a line cut inside a map (`headers=[Authorization=Digest username=ann,
+  realm=My Realm`): 0.2.6 stopped with an `IndexError` there and the rest of the log was lost.
+- Escaped quotes in JSON strings, at any depth: `{"h":"authorization=MAC id=\"k1\", mac=\"…\""}` →
+  `{"h":"authorization=***"}`. The same for a quoted value after a scheme (`Bearer \"…\"`) and for any other
+  credential pair (`password=\"…\"`), which earlier versions left open too.
+- A quote ends a value only when it closes the string the pair stands in and a separator or nothing follows
+  it. Base64 padding before it is not a parameter (`{"message":"authorization=Basic …=","status":401}` keeps
+  `","status":401}`), and a quote inside a value (`response=ab"cd…`) does not leave the tail open.
+- After `Digest` and `MAC` the words after a space are masked only when they run on to a parameter these
+  schemes are known to have, or to the bracket around the credential: `authorization=Digest nc=01 pending,
+  code=401` keeps `pending, code=401`. The other side of it: after an unquoted value with a space in it, a
+  parameter under an unknown name ends the list (`realm=My Realm, foo=1, response=…`).
+- Only a bracket of the same kind as the last one opened before the credential ends a value:
+  `{authorization=MAC ext=a);region=east, mac=…}` is masked up to `}`.
 
 ## What's New in 0.2.6
 

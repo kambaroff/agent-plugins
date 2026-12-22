@@ -31,9 +31,12 @@ tag is called; in the message only values are replaced with `***`:
   `NTLM`, `Token`) the next word or a quoted value is masked with it, or a list
   of `name="..."` parameters (`Token token="...", nonce="..."`) up to the first
   value without quotes; after `Digest` and `MAC` the whole list of `name=value`
-  parameters: a quoted value whole, an unquoted one to a quote, to a comma the
-  next `name=` follows, to a bracket that closes the map or call around it, or
-  to a space, unless the words after the space run on to one of the last two.
+  parameters: a quoted value whole, an unquoted one to a comma the next `name=`
+  follows, to the bracket that closes the map or call around it, or to a space,
+  unless the words after the space run on to that bracket or to the next `name=`
+  of a parameter `Digest` or `MAC` is known to have. A quote with a separator or
+  nothing after it closes the string the pair stands in and ends the value; any
+  other quote opens a value or is part of one, escaped quotes too.
   A query inside another pair's value (`url=...?code=...`) is checked pair by
   pair;
 - `Bearer <value>` anywhere;
@@ -66,8 +69,14 @@ PARAM_SCHEME = re.compile(r"(?i)[(\[{]*(?:digest|mac)")
 AUTH_PARAM_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]*=[ \t]*")
 AUTH_PARAM_NEXT = re.compile(r",[ \t]*[A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]*=")
 AUTH_PARAM_GAP = re.compile(r"[ \t]*,[ \t]*")
+AUTH_PARAM_KNOWN = re.compile(
+    r"(?i),[ \t]*(?:username\*?|realm|nonce|uri|response|algorithm|cnonce|opaque|qop|nc|userhash|domain|stale|charset"
+    r"|id|ts|ext|mac|bodyhash)[ \t]*="
+)
 SPACED_WORDS = re.compile(r"(?:[ \t]+[^\s,\"'()\[\]{}]+)+")
-VALUE_END = " \t,;&\"\\)]}"
+VALUE_END = " \t,;&\"'\\)]}"
+QUOTE = re.compile(r"(\\*)([\"'])")
+BRACKETS = {")": "(", "]": "[", "}": "{"}
 CLOSERS = re.compile(r"[)\]}]*")
 SCALAR = re.compile(r"[^,}\]\s\\]*")
 BEARER = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
@@ -118,23 +127,24 @@ def backslashes_before(text, i):
     return n
 
 
-def closes(text, i, escaped):
-    """Whether the `"` at i ends a string: plain JSON or JSON escaped inside a string."""
-    n = backslashes_before(text, i)
-    return n % 4 == 1 if escaped else n % 2 == 0
+def escape_level(n):
+    """Backslashes that belong to a quote after n of them: 0 in plain JSON, 1 escaped once, 3 twice; the rest
+    are escaped backslashes in front of it."""
+    return (n ^ (n + 1)) >> 1
+
+
+def closes(text, i, level):
+    """Whether the `"` at i ends a string whose quotes are escaped with level backslashes."""
+    return escape_level(backslashes_before(text, i)) == level
 
 
 def string_close(text, start, quote):
-    """Index of the quote that closes the string opened at start (`"`, `\\"` or `'`); -1 if it breaks off."""
-    escaped = quote == '\\"'
+    """Index of the quote that closes the string opened at start (`"`, `\\"`, `\\\\\\"` or `'`); -1 if it breaks off."""
+    level = escape_level(len(quote) - 1)
     i = start + len(quote)
     while True:
         i = text.find(quote[-1], i)
-        if i < 0:
-            return -1
-        if quote == "'" and backslashes_before(text, i) % 2 == 0:
-            return i
-        if quote != "'" and closes(text, i, escaped):
+        if i < 0 or closes(text, i, level):
             return i
         i += 1
 
@@ -145,14 +155,14 @@ def string_end(text, start, quote):
     return len(text) if close < 0 else close + 1
 
 
-def bracket_end(text, start, escaped):
+def bracket_end(text, start, level):
     """End of the object or array that opens at start, past its closing bracket; end of line if it breaks off."""
     depth = 0
     in_string = False
     for i in range(start, len(text)):
         c = text[i]
         if c == '"':
-            if closes(text, i, escaped):
+            if closes(text, i, level):
                 in_string = not in_string
         elif not in_string and c in "{[":
             depth += 1
@@ -205,7 +215,7 @@ def mask_json(text):
         if text.startswith(quote, start):
             end, masked = string_end(text, start, quote), quote + MASK + quote
         elif start < len(text) and text[start] in "{[":
-            end, masked = bracket_end(text, start, quote == '\\"'), MASK
+            end, masked = bracket_end(text, start, len(quote) - 1), MASK
         else:
             end, masked = start + len(SCALAR.match(text, start).group(0)), MASK
         out += [text[pos:start], masked]
@@ -215,13 +225,44 @@ def mask_json(text):
 
 
 def open_brackets(text):
-    depth = 0
+    """Brackets opened in text and not closed in it, outermost first."""
+    opened = []
     for c in text:
         if c in "([{":
-            depth += 1
-        elif c in ")]}" and depth:
-            depth -= 1
-    return depth
+            opened.append(c)
+        elif c in ")]}" and BRACKETS[c] in opened:
+            while opened.pop() != BRACKETS[c]:
+                pass
+    return opened
+
+
+def open_strings(text):
+    """Strings opened in text and not closed in it, outermost first: (escape level, quote) of each."""
+    opened = []
+    for match in QUOTE.finditer(text):
+        string = (escape_level(len(match.group(1))), match.group(2))
+        if string in opened:
+            del opened[opened.index(string):]
+        else:
+            opened.append(string)
+    return opened
+
+
+def closing_quote(text, i, strings):
+    """Index of the quote at i, its backslashes included, when it closes one of the strings around the
+    credential: nothing or a separator follows it. -1 otherwise."""
+    match = QUOTE.match(text, i)
+    if not match:
+        return -1
+    level = escape_level(len(match.group(1)))
+    ends = match.end() == len(text) or text[match.end()] in VALUE_END or text[match.end()] == ":"
+    return match.start(2) - level if ends and (level, match.group(2)) in strings else -1
+
+
+def opening_quote(text, i, strings):
+    """The quote that opens a value at i, with its backslashes; empty when there is none."""
+    match = QUOTE.match(text, i)
+    return match.group(0) if match and closing_quote(text, i, strings) < 0 else ""
 
 
 def without_spans(text, start, end, spans):
@@ -236,25 +277,41 @@ def without_spans(text, start, end, spans):
     return "".join(parts)
 
 
+def word_end(text, i, strings):
+    """End of the unquoted word at i; the backslashes of a quote that closes the string around it stay out."""
+    end = UNQUOTED_PAIR_VALUE.match(text, i).end()
+    close = closing_quote(text, i + len(text[i:end].rstrip("\\")), strings)
+    return end if close < 0 else close
+
+
 def closes_around(text, i, opened):
-    """Whether the closing bracket at i ends the value: it closes a bracket opened before the credential."""
-    return bool(opened) and text[i] in ")]}" and (i + 1 == len(text) or text[i + 1] in VALUE_END)
+    """Whether a bracket at i ends the value: it closes the last bracket opened before the credential."""
+    if not opened or i >= len(text) or BRACKETS.get(text[i]) != opened[-1]:
+        return False
+    return i + 1 == len(text) or text[i + 1] in VALUE_END
 
 
-def param_value_end(text, i, opened):
-    """End of an unquoted parameter value at i: a quote, a comma the next name= follows, a closing bracket
-    that closes one opened before the credential, or a space, unless the words after it run on to one of
-    those two."""
+def param_value_end(text, i, opened, strings):
+    """End of an unquoted parameter value at i: the quote that closes the string around the credential, a
+    comma the next name= follows, the bracket that closes the one opened before the credential, or a space,
+    unless the words after it run on to that bracket or to the next Digest or MAC parameter."""
     inner = 0
     while i < len(text):
         c = text[i]
         if c in " \t" and not inner:
             words = SPACED_WORDS.match(text, i)
-            if words and (AUTH_PARAM_NEXT.match(text, words.end()) or closes_around(text, words.end(), opened)):
+            if words and (AUTH_PARAM_KNOWN.match(text, words.end()) or closes_around(text, words.end(), opened)):
                 i = words.end()
                 continue
             break
-        if c == '"' or text.startswith('\\"', i) or (c == "," and AUTH_PARAM_NEXT.match(text, i)):
+        quote = QUOTE.match(text, i)
+        if quote:
+            close = closing_quote(text, i, strings)
+            if close >= 0:
+                return close
+            i = quote.end()
+            continue
+        if c == "," and AUTH_PARAM_NEXT.match(text, i):
             break
         if c in "([{":
             inner += 1
@@ -267,47 +324,50 @@ def param_value_end(text, i, opened):
     return i
 
 
-def auth_params_end(text, pos, opened, quoted, quoted_only):
+def auth_params_end(text, pos, opened, strings, quoted, quoted_only):
     """End of the name=value parameters after an authorization scheme at pos; quoted values go to quoted.
     With quoted_only the list ends before the first parameter whose value is not quoted."""
     end = pos
     while True:
         at = AUTH_PARAM_NAME.match(text, pos).end()
-        if text.startswith(('"', "'"), at):
-            end = string_end(text, at, text[at])
+        quote = opening_quote(text, at, strings)
+        if quote:
+            end = string_end(text, at, quote)
             quoted.append((at, end))
         elif quoted_only:
             return end
         else:
-            end = param_value_end(text, at, opened)
+            end = param_value_end(text, at, opened, strings)
         gap = AUTH_PARAM_GAP.match(text, end)
         if not gap or not AUTH_PARAM_NAME.match(text, gap.end()):
             return end
         pos = gap.end()
 
 
-def unquoted_end(text, start, before):
-    """End of the unquoted value of a credential pair that starts at start; before is the masked text up to it."""
-    end = start + len(UNQUOTED_PAIR_VALUE.match(text, start).group(0))
+def unquoted_end(text, start, before, strings):
+    """End of the unquoted value of a credential pair that starts at start; before is the masked text up to
+    it, strings the ones open there."""
+    end = word_end(text, start, strings)
     quoted = []
     gap = SCHEME_GAP.match(text, end)
     if gap and AUTH_SCHEME.fullmatch(text, start, end):
         rest = gap.end()
         name = AUTH_PARAM_NAME.match(text, rest)
         listed = PARAM_SCHEME.fullmatch(text, start, end)
-        if text.startswith(('"', "'"), rest):
-            end = string_end(text, rest, text[rest])
+        quote = opening_quote(text, rest, strings)
+        if quote:
+            end = string_end(text, rest, quote)
             quoted.append((rest, end))
-        elif name and (listed or text.startswith(('"', "'"), name.end())):
-            opened = open_brackets(before) + open_brackets(text[start:rest])
-            end = auth_params_end(text, rest, opened, quoted, not listed)
+        elif name and (listed or opening_quote(text, name.end(), strings)):
+            opened = open_brackets(before + text[start:rest])
+            end = auth_params_end(text, rest, opened, strings, quoted, not listed)
         else:
-            more = len(UNQUOTED_PAIR_VALUE.match(text, rest).group(0))
-            end = rest + more if more else end
+            word = word_end(text, rest, strings)
+            end = word if word > rest else end
         end += len(CLOSERS.match(text, end).group(0))
     body = start + len(text[start:end].rstrip(")]}"))
-    spare = max(0, end - body - open_brackets(without_spans(text, start, body, quoted)))
-    return end - min(spare, open_brackets(before))
+    spare = max(0, end - body - len(open_brackets(without_spans(text, start, body, quoted))))
+    return end - min(spare, len(open_brackets(before)))
 
 
 def mask_pairs(text):
@@ -321,11 +381,13 @@ def mask_pairs(text):
         before = text[match.start() - 1] if match.start() else ""
         if not (secret_name(name) or (name.lower() == "code" and before in ("?", "&"))):
             continue
-        if start < len(text) and text[start] in "\"'":
-            quote = text[start]
+        head = "".join(out) + text[pos:start]
+        strings = open_strings(head)
+        quote = opening_quote(text, start, strings)
+        if quote:
             end, masked = string_end(text, start, quote), quote + MASK + quote
         else:
-            end, masked = unquoted_end(text, start, "".join(out) + text[pos:start]), MASK
+            end, masked = unquoted_end(text, start, head, strings), MASK
             if end == start:
                 continue
         out += [text[pos:start], masked]

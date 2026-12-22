@@ -625,6 +625,72 @@ class LogMaskTest(unittest.TestCase):
             line = "headers={authorization=MAC mac=demo}%sstatus=401" % separator
             self.assertEqual(self.mask(line), "headers={authorization=***}%sstatus=401" % separator)
 
+    def test_a_line_cut_inside_a_map(self):
+        self.assertEqual(self.mask("{authorization=MAC mac=ab next"), "{authorization=*** next")
+        self.assertEqual(
+            self.mask("headers=[Authorization=Digest username=ann, realm=My Realm"), "headers=[Authorization=*** Realm"
+        )
+        self.assertEqual(self.mask("{authorization=[Digest realm=My Realm, nonce=ab cd"), "{authorization=*** cd")
+
+    def test_parameters_in_escaped_json(self):
+        self.assertEqual(
+            self.mask('{"h":"authorization=MAC id=\\"k1\\", mac=\\"sigvalue\\"","n":1}'), '{"h":"authorization=***","n":1}'
+        )
+        self.assertEqual(
+            self.mask(r'{\"h\":\"authorization=Digest realm=\\\"a b\\\", response=\\\"66a0\\\"\",\"n\":1}'),
+            r'{\"h\":\"authorization=***\",\"n\":1}',
+        )
+        self.assertEqual(
+            self.mask('{"h":"authorization=Token token=\\"a b\\", nonce=\\"cd\\"","n":1}'), '{"h":"authorization=***","n":1}'
+        )
+        self.assertEqual(self.mask('{"h":"authorization=Bearer \\"a b\\"","n":1}'), '{"h":"authorization=***","n":1}')
+        self.assertEqual(self.mask('{"h":"password=\\"a b\\", n=1"}'), '{"h":"password=\\"***\\", n=1"}')
+
+    def test_a_quote_inside_an_unquoted_value(self):
+        self.assertEqual(self.mask('{"h":"authorization=MAC response=ab\\"cd9secret"}'), '{"h":"authorization=***"}')
+        self.assertEqual(self.mask('authorization=MAC response=ab"cd9secret next'), "authorization=*** next")
+        self.assertEqual(self.mask('{"h":"authorization=MAC response=ab"cd9secret","n":1}'), '{"h":"authorization=***","n":1}')
+        self.assertEqual(self.mask('authorization=MAC nonce=ab", ext=cd9secret'), "authorization=***")
+        self.assertEqual(self.mask('"x" authorization=MAC nonce=ab", ext=cd9secret'), '"x" authorization=***')
+
+    def test_padding_before_the_quote_that_closes_the_string(self):
+        for scheme in ("Basic", "Bearer"):
+            self.assertEqual(
+                self.mask('{"message":"authorization=%s YTo=","status":401}' % scheme),
+                '{"message":"authorization=***","status":401}',
+            )
+            self.assertEqual(
+                self.mask(r'{\"message\":\"authorization=%s YTo=\",\"status\":401}' % scheme),
+                r'{\"message\":\"authorization=***\",\"status\":401}',
+            )
+            self.assertEqual(
+                self.mask("{'message': 'authorization=%s YTo=', 'status': 401}" % scheme),
+                "{'message': 'authorization=***', 'status': 401}",
+            )
+        self.assertEqual(
+            self.mask('{"a":"it\'s","b":"authorization=Basic YTo=","n":1}'), '{"a":"it\'s","b":"authorization=***","n":1}'
+        )
+        self.assertEqual(self.mask('{"h":"authorization=MAC mac=","n":1}'), '{"h":"authorization=***","n":1}')
+        self.assertEqual(self.mask('{"h":"password=","n":1}'), '{"h":"password=","n":1}')
+        self.assertEqual(self.mask('5" screen authorization=Token token="abc", nonce="d"'), '5" screen authorization=***')
+
+    def test_words_after_a_list_stay_unless_a_known_parameter_follows(self):
+        self.assertEqual(
+            self.mask("authorization=Digest nc=01 pending, code=401"), "authorization=*** pending, code=401"
+        )
+        self.assertEqual(self.mask("authorization=Digest realm=My Realm,Nonce=ab"), "authorization=***")
+        self.assertEqual(self.mask("authorization=MAC ext=a b, bodyhash=cd"), "authorization=***")
+
+    def test_only_the_bracket_of_the_same_kind_ends_a_value(self):
+        self.assertEqual(
+            self.mask("headers={authorization=MAC ext=demo);region=east, mac=sample}"), "headers={authorization=***}"
+        )
+        self.assertEqual(
+            self.mask("Login({authorization=MAC ext=demo);region=east, mac=sample}) ok"), "Login({authorization=***}) ok"
+        )
+        self.assertEqual(self.mask("f(a[0], {authorization=MAC mac=ab}, n=1)"), "f(a[0], {authorization=***}, n=1)")
+        self.assertEqual(self.mask("{note=:), authorization=MAC mac=ab}"), "{note=:), authorization=***}")
+
     def test_an_unquoted_value_with_spaces(self):
         self.assertEqual(
             self.mask("authorization=Digest username=ann, realm=My Realm, nonce=abc, response=66a0f1"), "authorization=***"

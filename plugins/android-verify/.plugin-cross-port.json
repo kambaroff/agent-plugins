@@ -1,7 +1,6 @@
 {
   "version": 1,
   "plugin": "android-verify",
-  "generated_at": "2026-12-18T05:44:14+00:00",
   "source_of_truth": "claude-code",
   "decisions": {
     "skills_shared": false,
