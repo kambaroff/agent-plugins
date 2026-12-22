@@ -1,7 +1,9 @@
 import importlib.util
 import json
+import random
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -680,6 +682,157 @@ class LogMaskTest(unittest.TestCase):
         )
         self.assertEqual(self.mask("authorization=Digest realm=My Realm,Nonce=ab"), "authorization=***")
         self.assertEqual(self.mask("authorization=MAC ext=a b, bodyhash=cd"), "authorization=***")
+
+    def test_a_quote_right_after_the_name_opens_the_value(self):
+        self.assertEqual(
+            self.mask("Couldn't refresh: LoginRequest(login='ann', password='&Kx92qLm')"),
+            "Couldn't refresh: LoginRequest(login='ann', password='***')",
+        )
+        self.assertEqual(
+            self.mask('request "headers={authorization=Digest username="ann", opaque="", response="6629fae4"}" 401'),
+            'request "headers={authorization=***}" 401',
+        )
+        self.assertEqual(
+            self.mask('"LoginRequest(login="ann", password=":Kx92qLm")"'), '"LoginRequest(login="ann", password="***")"'
+        )
+        self.assertEqual(self.mask('"x authorization=Token token=":abc", nonce="&d""'), '"x authorization=***"')
+        self.assertEqual(self.mask('"x authorization=Token mac=":abc""'), '"x authorization=***"')
+        self.assertEqual(self.mask('"x authorization=Token oauth_token=":abc""'), '"x authorization=***"')
+        for name in ("Token key", "Bearer mac", "Bearer oauth_token", "Bearer error"):
+            with self.subTest(name=name):
+                self.assertEqual(self.mask('"x authorization=%s=" abc""' % name), '"x authorization=***"')
+        self.assertEqual(self.mask(r'led: password=\","n":"cd\"'), r'led: password=\"***\"')
+        self.assertEqual(self.mask('authorization=Bearer key="a b", n=1'), "authorization=***, n=1")
+        self.assertEqual(self.mask('credentials=Login(password="a b") ok'), "credentials=*** ok")
+
+    def test_a_credential_after_a_parameter_list(self):
+        self.assertEqual(
+            self.mask(
+                'headers={Authorization=Digest username="ann", response="66a0", Proxy-Authorization=Basic dXNlcjpwYXNz, Accept=*/*}'
+            ),
+            "headers={Authorization=***, Proxy-Authorization=***, Accept=*/*}",
+        )
+        self.assertEqual(self.mask('authorization=Token nonce="a", token="b", id="c"'), "authorization=***")
+
+    def test_a_bracket_of_another_kind_left_open_before_the_pair(self):
+        self.assertEqual(
+            self.mask("{range=[0, 100), authorization=MAC id=1, mac=abc}, code=401, error=invalid_token"),
+            "{range=[0, 100), authorization=***}, code=401, error=invalid_token",
+        )
+        self.assertEqual(
+            self.mask("f(range=[0, 100), authorization=MAC id=1, mac=abc), code=401"),
+            "f(range=[0, 100), authorization=***), code=401",
+        )
+        self.assertEqual(
+            self.mask("{msg=[abc, authorization=MAC id=1, mac=abc}, code=401, n=[1]"),
+            "{msg=[abc, authorization=***}, code=401, n=[1]",
+        )
+        self.assertEqual(
+            self.mask("[range=(0, 10], authorization=MAC id=1, mac=abc], code=401"),
+            "[range=(0, 10], authorization=***], code=401",
+        )
+        self.assertEqual(self.mask("Login({authorization=MAC ext=demo);region=east, mac=sample"), "Login({authorization=***")
+        self.assertEqual(self.mask("Login({authorization=MAC ext=demo);region=cd9secret}) ok"), "Login({authorization=***}) ok")
+        self.assertEqual(self.mask("{authorization=MAC ext=demo};region=east, mac=sample}"), "{authorization=***}")
+
+    def test_the_rest_of_the_line_after_a_closing_quote(self):
+        self.assertEqual(
+            self.mask(r'{"error":"no value for \"token=\".","status":401}'),
+            r'{"error":"no value for \"token=\"***\"","status":401}',
+        )
+        for end in ".!<>":
+            self.assertEqual(
+                self.mask('no "authorization=Digest nc=01"%s status 401' % end), 'no "authorization=***"%s status 401' % end
+            )
+        self.assertEqual(
+            self.mask('led: authorization=Digest nc=01","status":401,"error":"invalid_token"}'),
+            'led: authorization=***","status":401,"error":"invalid_token"}',
+        )
+        self.assertEqual(
+            self.mask('Can\'t parse {"msg":"user\'s authorization=Basic YTo=","status":401}'),
+            'Can\'t parse {"msg":"user\'s authorization=***","status":401}',
+        )
+        self.assertEqual(self.mask('["authorization=Digest nc=01",401]'), '["authorization=***",401]')
+        self.assertEqual(self.mask('h="authorization=Digest nc=01";status=401'), 'h="authorization=***";status=401')
+        self.assertEqual(self.mask('{"h":"authorization=Basic YTo="}, code=401'), '{"h":"authorization=***"}, code=401')
+        self.assertEqual(self.mask('{"h":"token=YTo="}, code=401'), '{"h":"token=***"}, code=401')
+
+    def test_an_escaped_quote_that_is_not_closed_ends_with_its_string(self):
+        self.assertEqual(
+            self.mask(r'{"msg":"password=\"Kx92","status":401}'), r'{"msg":"password=\"***\"","status":401}'
+        )
+        self.assertEqual(
+            self.mask(r'{"msg":"authorization=MAC mac=\"Kx92","status":401}'), '{"msg":"authorization=***","status":401}'
+        )
+        self.assertEqual(
+            self.mask('{"msg":"password=\\"Kx92\\\\","status":401}'), r'{"msg":"password=\"***\"","status":401}'
+        )
+        self.assertEqual(self.mask('{"msg":"password=\'Kx92","status":401}'), '{"msg":"password=\'***\'","status":401}')
+        self.assertEqual(self.mask("\"Login(password='a\", b')\""), "\"Login(password='***')\"")
+
+    def test_a_quote_inside_a_plain_value(self):
+        self.assertEqual(
+            self.mask('LoginRequest(user=ann, password=ab"cd9secret)'), "LoginRequest(user=ann, password=***)"
+        )
+        self.assertEqual(self.mask('{"h":"password=ab","n":1}'), '{"h":"password=***","n":1}')
+        self.assertEqual(self.mask("user's authorization=MAC nonce=ab', x=cd9secret"), "user's authorization=***")
+        self.assertEqual(
+            self.mask('{"h":"authorization=MAC nonce=ab", ext=cd9secret","n":1}'), '{"h":"authorization=***","n":1}'
+        )
+
+    def test_every_known_parameter_after_a_value_with_a_space(self):
+        for name in (
+            "username", "username*", "realm", "nonce", "uri", "response", "algorithm", "cnonce", "opaque", "qop", "nc",
+            "userhash", "domain", "stale", "charset", "id", "ts", "ext", "mac", "bodyhash",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.mask("authorization=Digest a=My Realm, %s=66a0f1" % name), "authorization=***")
+
+    def test_a_quote_of_another_escape_level_does_not_close_the_string(self):
+        self.assertEqual(
+            self.mask(r'{"h":"authorization=MAC nonce=ab\", ext=cd9secret","n":1}'), '{"h":"authorization=***","n":1}'
+        )
+        self.assertEqual(
+            self.mask(r'{"h":"authorization=MAC nonce=ab\", x=cd9secret","n":1}'), '{"h":"authorization=***","n":1}'
+        )
+
+    def test_a_run_of_backslashes_takes_linear_time(self):
+        start = time.monotonic()
+        self.mask("\\" * 4000 + " token=a&" * 100)
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_generated_lines_keep_no_credential(self):
+        rnd = random.Random(8)
+        leads = ("", "&", ":", ")", " ", ",", ";", ".", "}", "/", "=")
+        before = ("", "Couldn't refresh: ", "user's ", '"x" ', '5" screen ', "users' list ", "range=[0, 100), ", "[x, ", ":) ")
+        around = ("%s", "{%s}", "Login(%s)", "Login({%s})", '"req %s"', "'req %s'", "{x=[%s]}")
+        names = ("username", "realm", "nonce", "uri", "response", "mac", "id", "ext", "opaque")
+
+        def quoted(quote):
+            return quote + rnd.choice(leads) + "zQ" + rnd.choice(("", "=", "/x", "(b)", " zQ2", ")w")) + quote
+
+        def credential():
+            quote, kind = rnd.choice("\"'"), rnd.randrange(4)
+            if kind == 0:
+                return "password=" + quoted(quote)
+            if kind == 1:
+                return "authorization=Basic " + rnd.choice(("zQ1=", "zQab123=", "zQ12", "zQ1=="))
+            if kind == 2:
+                return "authorization=Token token=%s, nonce=%s" % (quoted(quote), quoted(quote))
+            values = [rnd.choice((quoted(quote), quote * 2, "zQ/x=", "zQ(b)")) for _ in range(3)]
+            pairs = ", ".join("%s=%s" % pair for pair in zip(rnd.sample(names, 3), values))
+            return "authorization=%s %s" % (rnd.choice(("Digest", "MAC")), pairs)
+
+        for _ in range(4000):
+            line = rnd.choice(before) + rnd.choice(around) % credential() + ", code=401"
+            depth = rnd.randrange(3)
+            for _ in range(depth):
+                line = '{"msg":"%s","status":401}' % json.dumps(line)[1:-1]
+            masked = self.mask(line)
+            self.assertNotIn("zQ", masked, line)
+            if depth:
+                self.assertTrue(masked.endswith('"status":401}'), line)
+            self.assertNotIn("zQ", self.mask(line[: rnd.randrange(len(line))]), line)
 
     def test_only_the_bracket_of_the_same_kind_ends_a_value(self):
         self.assertEqual(

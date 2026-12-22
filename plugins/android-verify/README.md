@@ -17,7 +17,25 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.7
+Version: 0.2.8
+
+## What's New in 0.2.8
+
+- `log-mask.py` always takes a quote right after a credential's `name=` for the start of the value. 0.2.7
+  took it for the end of the string around the pair when the same quote stood open earlier in the line (an
+  apostrophe in `Couldn't` was enough) and the value was empty or began with a separator, and left
+  `password='&…'` open. Only an empty value right before the next JSON field (`"password=","n":1`) stays as
+  it is; where it is not clear what a quote does, the text is masked.
+- A credential with a scheme of its own right after a `Digest` or `MAC` list
+  (`…, Proxy-Authorization=Basic …`) is masked again, by itself.
+- A quote inside an unquoted value does not leave the tail open in any credential pair
+  (`password=ab"cd…`), not only after `Digest` and `MAC`; the same for a quoted credential inside another
+  one (`credentials=Login(password="…")`).
+- More of the line stays readable after the mask: when a bracket of another kind was left open before the
+  pair (`{range=[0, 100), authorization=MAC …}, code=401`), when `.`, `!`, `<` or `>` follows the closing
+  quote, when the line starts in the middle of a JSON object or has an apostrophe in a word, and when an
+  escaped quote after `name=` is not closed (it ends with the JSON string around it).
+- A long run of backslashes no longer takes quadratic time.
 
 ## What's New in 0.2.7
 
