@@ -75,7 +75,9 @@ repository, so it never shows up in a diff — with these sections:
 3. **Steps** — numbered; each names the files it touches and what changes in them, specific enough
    that the executor makes no design decision. New files are named here too. A check a step runs comes
    with its expected result: it passes, or it fails and how — a test written before the fix fails on
-   the assertion the fix will satisfy.
+   the assertion the fix will satisfy. No step commits, pushes or switches branches: the executor
+   leaves its work uncommitted. When the task asks for commits, the plan says how to split them, and
+   the person makes them after the report.
 4. **Tests** — which tests are added or changed, and what each one proves.
 5. **Verify** — the exact commands that show it works (`verify` from the config when set), and what
    each must show.
@@ -102,23 +104,30 @@ step, and on `--resume`, do not take it again — what the executor has already 
 of the baseline and drop out of Step 5. If the commit recorded there is gone
 (`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so.
 
-If `git rev-parse HEAD` is not the `HEAD` recorded there, go on only when every commit since then is the
-executor's: the recorded `HEAD` is an ancestor of the current one (`git merge-base --is-ancestor
-<recorded HEAD> HEAD` exits 0), and each commit that `git rev-list <recorded HEAD>..HEAD` prints is listed
-under **Executor commits** in the plan file. Such commits do not get in the way of Step 5:
-`git diff <baseline commit>` compares the working tree with the baseline, committed or not. Anything
-else — a pull, someone else's commit, a branch switch, a rebase — stop and ask: it would show up in
-Step 5 as the executor's change, outside the plan, and go to the executor to undo. The person either goes
-back to the recorded `HEAD`, or has the baseline taken again — then what the executor changed before is
-no longer checked, and the report says so.
+Then compare `HEAD` and the branch with the ones recorded there (`git rev-parse HEAD`,
+`git rev-parse --abbrev-ref HEAD`; a baseline written before 0.2.6 has no branch — compare `HEAD` only).
+Nothing in this command moves either, so a difference is a commit, a pull, a branch switch or a rebase
+from outside the plan: stop and ask, whoever made it. Going on would show it in Step 5 as the
+executor's change, or hide the executor's change in it. The person decides:
+
+- go back to the recorded `HEAD` and branch — compare both again before going on;
+- have the baseline taken again. This is the usual answer when a finished slice has been reported and
+  the person has committed it. What the executor changed before that is no longer checked, and the
+  report says so;
+- stop here.
+
+Move nothing back yourself. An **Executor commits** list in a plan written by 0.2.4 or 0.2.5 does not
+change this. When the steps of such a plan let the executor commit, take that out and go through the
+gate again.
 
 A baseline written before 0.2.3 has no `HEAD`: say so, and ask whether anything was pulled, committed or
 switched since. Its untracked-file lines may be relative to the directory that run started in, so Step 5
 does not compare untracked files with it.
 
-The baseline is four things:
+The baseline is five things:
 
 - `HEAD`: what `git rev-parse HEAD` prints;
+- the branch: what `git rev-parse --abbrev-ref HEAD` prints;
 - the output of `git status --porcelain --untracked-files=all`;
 - the commit to compare against: what `git stash create` prints — a snapshot of the tracked files that
   touches neither the working tree, the index nor any ref. Only when it exits 0 and prints nothing (the
@@ -140,30 +149,22 @@ Launch the `executor` agent with: the plan file's path, the repository root, the
 or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
 that touch disjoint files may run in parallel; anything else runs in order.
 
-The executor reports per step: done or stopped, files changed, commands run and their result, every
-commit it made, and every deviation. A stopped step comes back to you, not to a retry: decide whether the
+The executor reports per step: done or stopped, files changed, commands run and their result, and every
+deviation. A stopped step comes back to you, not to a retry: decide whether the
 plan was wrong (revise it and go through the gate again for that part) or the executor misread it (send
 it back with the clarification).
 
-Commits are taken from git, not from the report. Before every run — a fix round of Step 5 too, parallel
-slices together as one run — note what `git rev-parse HEAD` prints; after it, `git rev-list <HEAD before
-the run>..HEAD` prints the commits that appeared. One of them goes into the plan file under **Executor
-commits** (hash and step) only when all of this holds:
-
-- the plan lets the executor commit in that step, and the report names the commit;
-- `git reflog show --format='%H %gs' HEAD` has it as `commit: …` or `commit (amend): …`: made in this
-  clone. A commit that came with a pull, a merge or a branch switch has no such line, whatever the report
-  says;
-- `git show --name-only --format= <hash>` prints only files the step names.
-
-On a later pass or `--resume` that list is what tells the executor's commits from anyone else's. Any other
-commit of the run is a deviation, and so is a reported commit that `git rev-list` does not print, or a
-`HEAD` from before the run that is no longer an ancestor of the current one: do not list it, do not undo
-it, and name it in the report with the reason.
+The executor does not commit, and git is what shows it, not the report. Before every run — a fix round of
+Step 5 too, parallel slices together as one run — note what `git rev-parse HEAD` and
+`git rev-parse --abbrev-ref HEAD` print, and compare after it. When either differs, stop before Step 5
+or the next run, whatever the report says: show both values and what `git log --oneline <HEAD before the
+run>..HEAD` prints, and ask. The choices are the ones above. When every commit shown is the executor's own
+and the branch is the same, `git reset --soft <HEAD before the run>` takes the person back and keeps the
+work in the tree; do not offer it otherwise — a pulled commit would turn into the executor's change.
 
 No Agent tool (Codex): carry out the approved steps yourself in this session, holding to the plan
-exactly as the executor would — the gate has already happened; the commits you make go through the same
-check and under **Executor commits**.
+exactly as the executor would — the gate has already happened. You do not commit, push or switch
+branches either, and the same comparison applies.
 
 ## Step 5 — Verify against the plan
 
@@ -193,18 +194,15 @@ check and under **Executor commits**.
    code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
-     uncommitted work. When `git rev-list <recorded HEAD>..HEAD` prints anything, run
-     `/review --base <recorded HEAD>` as well: with `--base` it reads commits only, without it
-     uncommitted work and new files only, so neither covers the change alone. The base is the `HEAD` in
-     the baseline, not the target branch — the person's earlier commits are not under review. Drop a
-     finding on a commit that the uncommitted work has already fixed. Without the plugin, when `/review`
-     fails, or when there are commits and the baseline has no `HEAD`, review inline;
-   - `review: inline` — always inline: `git diff <baseline commit>`, which holds committed and uncommitted
-     changes alike, and the new untracked files.
+     uncommitted work: nothing has been committed since the baseline, so that is the whole change. It
+     compares with `HEAD`, so it fits only when the baseline's commit is the current `HEAD`. When it is a
+     snapshot — tracked files already had changes — review inline: a file the executor put back to its
+     `HEAD` version is not in `/review`'s diff at all. Review inline without the plugin or when `/review`
+     fails, too;
+   - `review: inline` — always inline: `git diff <baseline commit>` and the new untracked files.
    Note which review actually ran, and why, for the report.
 4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
-   was already in the baseline, or in a commit that is not under **Executor commits**, goes to the
-   report instead. At most two rounds; whatever is left after
+   was already in the baseline goes to the report instead. At most two rounds; whatever is left after
    that goes into the report instead of a third round.
 
 ## Step 6 — Report
@@ -213,11 +211,11 @@ check and under **Executor commits**.
 - verification commands and their results;
 - the check against the plan, and which review ran (`/review`, or inline and why);
 - the baseline, when the tree was not clean before Step 4: those changes were left as they were;
-- the executor's commits, when the plan let it commit; every other commit that appeared during a run, and
-  why it is not counted as the executor's;
+- every time `HEAD` or the branch had moved: what moved it, what the person decided, and what is not
+  checked because of that;
 - untracked files that were not checked against an older baseline, the ones only that baseline names
   included;
 - review findings and what became of them;
 - deviations from the plan, and why;
-- what is left for the person. Committing, pushing and opening a PR/MR are theirs unless the plan says
-  otherwise.
+- what is left for the person. Committing, pushing and opening a PR/MR are always theirs; when the plan
+  says how to split the commits, repeat it here.

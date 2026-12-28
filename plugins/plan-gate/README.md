@@ -18,7 +18,23 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.5
+Version: 0.2.6
+
+## What's New in 0.2.6
+
+- The executor never commits, pushes or switches branches, even when the plan says so; its work stays
+  uncommitted, and the commits are the person's. The plan can say how to split them. This replaces
+  **Executor commits** and the checks of 0.2.4 and 0.2.5 around that list.
+- The baseline records the branch next to `HEAD`. Both are compared before Step 4 goes on with a kept
+  baseline and after every executor run; when either has moved, whoever moved it, the command stops and
+  asks. A commit made on another branch no longer passes.
+- `/review` in Step 5 runs once, on the uncommitted work, and only when the tracked files were clean at
+  the baseline. Otherwise the review is inline over `git diff <baseline commit>`: a file the executor
+  put back to its `HEAD` version is not in the diff `/review` reads.
+
+**Migration:** a plan whose steps let the executor commit goes through the gate again without that. If
+the executor has already committed in it, `--resume` stops at the moved `HEAD` and asks; its
+**Executor commits** list is not used.
 
 ## What's New in 0.2.5
 
@@ -140,8 +156,9 @@ Goal, Scope, Steps (files and changes, no design left to the executor), Tests, V
 At the gate only an explicit approval moves on. A non-interactive run stops after the plan.
 
 The `executor` agent changes only the files the plan names, runs the checks it lists, and stops at the
-first step it cannot do as written or whose check does not give the result the plan expects. No
-commits, pushes, dependency changes or test edits made just to pass unless the plan says so.
+first step it cannot do as written or whose check does not give the result the plan expects. It
+never commits, pushes or switches branches; dependency changes and edits to existing tests just to make
+them pass only when the plan says so.
 
 Step 5 runs the plan's Verify commands, checks the change (diff and new files since the baseline taken
 before Step 4) against the plan, and reviews the code — with `/review` when `combined-review` is installed, otherwise inline; the report says
