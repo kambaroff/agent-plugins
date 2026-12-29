@@ -18,7 +18,23 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.6
+Version: 0.2.7
+
+## What's New in 0.2.7
+
+- `HEAD` and the branch are compared with the baseline's before and after every executor run and at the
+  start of Step 5. 0.2.6 compared them with what they were before the run, so a commit or a pull between
+  two runs went unnoticed and reached the executor as its own change to fix.
+- When they have moved, `git reset --soft` is no longer offered: git does not show whose the commits are.
+  The command shows the commits on both sides and asks.
+- A baseline taken again leaves a trace: the plan file has a **Passes** section with the old and new
+  `HEAD`, the person's decision and the steps closed by it, so a later `--resume` can still report it.
+  Step 5 checks the steps of the current pass, not the ones already committed.
+- A sliced plan is carried out one slice per pass, with a stop after the report so that the person can
+  commit it. Slices no longer run one after another or in parallel.
+- An inline review also reads files that were untracked before Step 4 and that the executor changed.
+
+**Migration:** none. A plan without **Passes** gets the section on the next pass.
 
 ## What's New in 0.2.6
 
@@ -161,8 +177,12 @@ never commits, pushes or switches branches; dependency changes and edits to exis
 them pass only when the plan says so.
 
 Step 5 runs the plan's Verify commands, checks the change (diff and new files since the baseline taken
-before Step 4) against the plan, and reviews the code — with `/review` when `combined-review` is installed, otherwise inline; the report says
-which. Findings go back to the executor, two rounds at most.
+before Step 4) against the plan, and reviews the code — with `/review` when `combined-review` is installed
+and the tracked files were clean at the baseline, otherwise inline; the report says which. Findings go back
+to the executor, two rounds at most.
+
+When the plan is sliced, one run carries out one slice and stops after its report: commit it, then go on
+with `--resume`.
 
 Until the gate only reading is pre-approved (Read, Glob, Grep, `git status`, `git rev-parse`, `ls`,
 `date`); writing the plan file and everything else asks first.

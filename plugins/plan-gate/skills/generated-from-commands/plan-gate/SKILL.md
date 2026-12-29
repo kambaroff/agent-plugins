@@ -85,7 +85,8 @@ repository, so it never shows up in a diff — with these sections:
 5. **Verify** — the exact commands that show it works (`verify` from the config when set), and what
    each must show.
 6. **Slicing** — when `max_change` is set and the estimate exceeds it: how the work splits into
-   consecutive changes, each with its own estimate, each one buildable on its own.
+   consecutive changes, each with its own estimate, each one buildable on its own. One pass of Steps 4–6
+   carries out one slice: the person commits it after its report, and the next one goes on with `--resume`.
 7. **Do not** — what the executor must not touch: files outside the steps, dependencies, public
    APIs not named in the steps, unrelated refactoring.
 8. **Open questions** — what the person has to decide.
@@ -108,7 +109,8 @@ of the baseline and drop out of Step 5. If the commit recorded there is gone
 (`git rev-parse --verify --quiet <commit>^{commit}` fails), stop and say so.
 
 Then compare `HEAD` and the branch with the ones recorded there (`git rev-parse HEAD`,
-`git rev-parse --abbrev-ref HEAD`; a baseline written before 0.2.6 has no branch — compare `HEAD` only).
+`git rev-parse --abbrev-ref HEAD`; a baseline written before 0.2.6 has no branch: compare `HEAD` only, and
+add the branch to the baseline now, marked as noted on this pass).
 Nothing in this command moves either, so a difference is a commit, a pull, a branch switch or a rebase
 from outside the plan: stop and ask, whoever made it. Going on would show it in Step 5 as the
 executor's change, or hide the executor's change in it. The person decides:
@@ -116,16 +118,23 @@ executor's change, or hide the executor's change in it. The person decides:
 - go back to the recorded `HEAD` and branch — compare both again before going on;
 - have the baseline taken again. This is the usual answer when a finished slice has been reported and
   the person has committed it. What the executor changed before that is no longer checked, and the
-  report says so;
+  report says so. Before the new baseline replaces the old one, write under **Passes** in the plan file:
+  the old `HEAD` and branch, the new ones, what moved them and what the person decided, the steps that are
+  closed by it — the ones the person says are in those commits — and the steps already carried out but not
+  committed: their work becomes part of the new baseline;
 - stop here.
 
-Move nothing back yourself. An **Executor commits** list in a plan written by 0.2.4 or 0.2.5 does not
-change this. When the steps of such a plan let the executor commit, take that out and go through the
-gate again.
+Show what there is to decide on: both values, `git log --oneline <recorded HEAD>..HEAD` and
+`git log --oneline HEAD..<recorded HEAD>` — the second is not empty when `HEAD` went back or to another
+line of history. Move nothing back yourself, and do not offer `git reset`: git does not show which of the
+commits are the executor's, and a pulled one would turn into its change.
+
+An **Executor commits** list in a plan written by 0.2.4 or 0.2.5 does not change this. When the steps of
+such a plan let the executor commit, take that out and go through the gate again.
 
 A baseline written before 0.2.3 has no `HEAD`: say so, and ask whether anything was pulled, committed or
-switched since. Its untracked-file lines may be relative to the directory that run started in, so Step 5
-does not compare untracked files with it.
+switched since, and add the current `HEAD` to it, marked as noted on this pass. Its untracked-file lines
+may be relative to the directory that run started in, so Step 5 does not compare untracked files with it.
 
 The baseline is five things:
 
@@ -148,28 +157,35 @@ Any of these commands exiting non-zero, or `git stash create` printing something
 id, is not a baseline: stop and say so, as in Context. Falling back to `HEAD` there would turn the
 person's own changes into the executor's.
 
-Launch the `executor` agent with: the plan file's path, the repository root, the approved steps (all,
-or one slice), and the policy files. Model: `executor_model` (`sonnet` by default). Independent slices
-that touch disjoint files may run in parallel; anything else runs in order.
+Write under **Passes** which steps this pass carries out: all of them, or, when the plan is sliced, the
+next slice — one slice per pass. A pass that is there but not reported was interrupted: go on with it. When
+an earlier slice is there as reported but not as closed, its work is
+still uncommitted: ask the person to commit it first. If they would rather go on, say that the two slices
+may no longer come apart into separate commits, and check the steps of both in Step 5.
+
+Launch the `executor` agent with: the plan file's path, the repository root, the steps of this pass, and
+the policy files. Model: `executor_model` (`sonnet` by default).
 
 The executor reports per step: done or stopped, files changed, commands run and their result, and every
 deviation. A stopped step comes back to you, not to a retry: decide whether the
 plan was wrong (revise it and go through the gate again for that part) or the executor misread it (send
 it back with the clarification).
 
-The executor does not commit, and git is what shows it, not the report. Before every run — a fix round of
-Step 5 too, parallel slices together as one run — note what `git rev-parse HEAD` and
-`git rev-parse --abbrev-ref HEAD` print, and compare after it. When either differs, stop before Step 5
-or the next run, whatever the report says: show both values and what `git log --oneline <HEAD before the
-run>..HEAD` prints, and ask. The choices are the ones above. When every commit shown is the executor's own
-and the branch is the same, `git reset --soft <HEAD before the run>` takes the person back and keeps the
-work in the tree; do not offer it otherwise — a pulled commit would turn into the executor's change.
+The executor does not commit, and git is what shows it, not the report. Compare `HEAD` and the branch with
+the baseline's again before every run and after it — a fix round of Step 5 is a run too — and at the start
+of Step 5. Always with the baseline's, not with what they were before the run: a commit or a pull between
+two runs would go unnoticed. When either differs, stop there, whatever the report says, and ask as above.
 
 No Agent tool (Codex): carry out the approved steps yourself in this session, holding to the plan
 exactly as the executor would — the gate has already happened. You do not commit, push or switch
 branches either, and the same comparison applies.
 
 ## Step 5 — Verify against the plan
+
+Compare `HEAD` and the branch with the baseline's first, as in Step 4. The steps to check are the ones of
+this pass, and of an earlier one that is reported and not closed. Closed steps, and steps carried out
+before the baseline was taken again, are not in the change: they are not missing, and the report names them
+as not checked. Steps of later slices are not due yet.
 
 1. Run the plan's **Verify** commands yourself and read their output; a summary line is not evidence.
 2. Check the change against the plan — always, whatever `review` says. The change is what differs from
@@ -192,17 +208,20 @@ branches either, and the same comparison applies.
    before cannot be shown — the baseline holds only its hash: read it whole, and say so in the report.
    Changes already in the baseline are not the executor's: they are neither outside the plan nor
    findings.
-   Every step of the plan is in the change, nothing outside the plan is, each check gave the result the
+   Every step to check is in the change, nothing outside those steps is, each check gave the result the
    plan expects, the tests prove what the plan says they prove, and no debug output or commented-out
    code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
-     uncommitted work: nothing has been committed since the baseline, so that is the whole change. It
+     uncommitted work: `HEAD` is still the baseline's, so that is the whole change. It
      compares with `HEAD`, so it fits only when the baseline's commit is the current `HEAD`. When it is a
      snapshot — tracked files already had changes — review inline: a file the executor put back to its
      `HEAD` version is not in `/review`'s diff at all. Review inline without the plugin or when `/review`
      fails, too;
-   - `review: inline` — always inline: `git diff <baseline commit>` and the new untracked files.
+   - `review: inline` — always inline.
+   An inline review reads `git diff <baseline commit>` and, whole, every untracked file that is new or has
+   another hash than in the baseline: the diff shows neither. With a baseline written before 0.2.3 those are
+   the `??` files a step names.
    Note which review actually ran, and why, for the report.
 4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
    was already in the baseline goes to the report instead. At most two rounds; whatever is left after
@@ -210,19 +229,19 @@ branches either, and the same comparison applies.
 
 ## Step 6 — Report
 
+Mark the steps of this pass as reported under **Passes**. When the plan is sliced, stop after the report,
+even if the approval covered all slices: the person commits this one, and `--resume` takes the next.
+
 - each plan step: done / changed / not done, with the files;
 - verification commands and their results;
 - the check against the plan, and which review ran (`/review`, or inline and why);
 - the baseline, when the tree was not clean before Step 4: those changes were left as they were;
-- every time `HEAD` or the branch had moved: what moved it, what the person decided, and what is not
-  checked because of that;
+- every time `HEAD` or the branch had moved, earlier passes included (**Passes** has them): what moved it,
+  what the person decided, and what is not checked because of that;
+- the slices that are left, and the `--resume` command for the next one;
 - untracked files that were not checked against an older baseline, the ones only that baseline names
   included;
 - review findings and what became of them;
 - deviations from the plan, and why;
 - what is left for the person. Committing, pushing and opening a PR/MR are always theirs; when the plan
   says how to split the commits, repeat it here.
-
-## Codex differences
-
-- Codex counts the main agent against its concurrency slots, so running agents "in parallel" can mean in batches. The requirement is that every agent finishes before its output is used, not that they start together — dropping one because the slots are full is not the same run.

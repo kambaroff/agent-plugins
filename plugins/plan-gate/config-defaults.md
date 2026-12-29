@@ -20,12 +20,12 @@ separately: project file → user file → the defaults above.
 that are close to mechanical, `opus` when the steps still need judgement (then the gate buys less),
 `inherit` for the session's model. Codex has no per-agent model: there the session carries out the plan.
 
-**`review`** — how the diff is checked in Step 5. `auto` (default): `/review` from the
-`combined-review` plugin when it is installed, an inline check against the plan otherwise. `inline`:
-always the inline check.
+**`review`** — how the code is reviewed in Step 5, after the check against the plan. `auto` (default):
+`/review` from the `combined-review` plugin when it is installed and the tracked files were clean at the
+baseline, inline otherwise. `inline`: always inline.
 
 **`max_change`** — a limit on changed lines per PR/MR the repository works with (`500`). When the
-estimate exceeds it, the plan splits the work into consecutive changes. Empty: no slicing.
+estimate exceeds it, the plan splits the work into consecutive changes, one per pass. Empty: no slicing.
 
 **`verify`** — the commands that prove a change works in this repository (`./gradlew testDebugUnitTest
 detekt`, `npm test`). The plan uses them in its **Verify** section. Empty: the plan names them per task.
