@@ -802,6 +802,58 @@ class LogMaskTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 1)
         self.assertEqual(masked, "\\" * 4000 + " token=***&" * 100)
 
+    def test_a_value_with_many_brackets_or_credentials_takes_linear_time(self):
+        for line, masked in (
+            ('"({' + "token=Digest a=[ " * 94 + ")" * 2400 + "}", '"({token=***'),
+            ("token=Digest " * 300, 'token=***'),
+        ):
+            start = time.monotonic()
+            out = self.mask(line)
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertEqual(out, masked)
+        inner = " ".join("pin=a%d" % n for n in range(20))
+        self.assertEqual(self.mask("token='%s' ok" % inner), "token='***' ok")
+        self.assertEqual(self.mask("token='%s pin=b' ok" % inner), "token='***'")
+
+    def test_an_apostrophe_inside_a_word_does_not_close_a_value(self):
+        for line, masked in (
+            ("""Session{token='{"access":"aB3x","name":"O'Neil","refresh":"zQ9k"}'}""", "Session{token='***'}"),
+            (
+                """{"msg":"password='Kx92","status":401,"error":"can't refresh"}""",
+                """{"msg":"password='***'","status":401,"error":"can't refresh"}""",
+            ),
+            (
+                r"""{"msg":"Cannot parse session='{\"user\":\"ann\",\"acc","status":401,"error":"invalid_token"}""",
+                """{"msg":"Cannot parse session='***'","status":401,"error":"invalid_token"}""",
+            ),
+            ('"Login(password=\'a", b9secret', '"Login(password=\'***\''),
+            ("""{"msg":"session='[","status":401}""", """{"msg":"session='***'"""),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.mask(line), masked)
+
+    def test_a_parameter_after_the_quote_that_would_end_an_unclosed_value(self):
+        self.assertEqual(
+            self.mask(r'{"msg":"authorization=MAC id=\"k1", mac=cd9secret","status":401}'),
+            '{"msg":"authorization=***","status":401}',
+        )
+
+    def test_a_scheme_written_twice(self):
+        for line, masked in (
+            ("credentials=Login(token=Bearer Bearer Kx92qLm)", "credentials=***)"),
+            ("Authorization=Bearer Bearer Kx92qLm ok", "Authorization=*** ok"),
+            ("authorization=Basic Bearer Token Kx92qLm ok", "authorization=*** ok"),
+            ("authorization=MAC Bearer id=1, mac=ab ok", "authorization=*** ok"),
+            ("authorization=Bearer Digest id=1, mac=ab ok", "authorization=*** ok"),
+            ("authorization=Bearer Bearer", "authorization=***"),
+            ("authorization=Basic Basic , x=1", "authorization=*** , x=1"),
+            ("password=a)|Bearer Kx92qLm ok", "password=*** ok"),
+            ("password=a)|Bearer Bearer Kx92qLm ok", "password=*** ok"),
+            ("password=a)|Bearer token=Kx92qLm ok", "password=*** token=*** ok"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.mask(line), masked)
+
     def test_json_in_single_quotes(self):
         self.assertEqual(self.mask("""Session{token='{"access":"aB3x","refresh":"zQ9k"}'}"""), "Session{token='***'}")
         self.assertEqual(self.mask("""token='["aB3x","refresh":"zQ9k"]' ok"""), "token='***' ok")
@@ -820,6 +872,9 @@ class LogMaskTest(unittest.TestCase):
             ('u="/a?token=", v="/b?code=", w="/c?pin=", password="Kx92qLm" ok', 'u="/a?token="***"/b?code="***"/c?pin="***" ok'),
             ('u="/a?token=", v="/b?code="Kx 92" ok', 'u="/a?token="***"/b?code="***" ok'),
             ('u="/a?token=", authorization=Basic dXNlcjpwYXNz ok', 'u="/a?token="***"'),
+            ('token="/a?pin=", password="ab cd9zqxw" ok', 'token="***" ok'),
+            ("credentials=Login(authorization=Basic dXNlcjpwYXNz) ok", "credentials=***) ok"),
+            ('token="/cb?code="Kx92qLm" ok', 'token="***" ok'),
             ('u="/a?token=", password=ab"cd9secret ok', 'u="/a?token="***" ok'),
             ('u="/a?token=" "password=Basic dXNlcjpwYXNz ok', 'u="/a?token="***"password=*** ok'),
         ):
@@ -840,7 +895,19 @@ class LogMaskTest(unittest.TestCase):
         for tail, masked in (("}", "}"), (", Accept=*/*}", ", Accept=*/*}")):
             line = 'headers={Authorization=Digest username="ann", Proxy-Authorization= Basic dXNlcjpwYXNz' + tail
             self.assertEqual(self.mask(line), "headers={Authorization=***}")
-        self.assertEqual(self.mask("authorization=Digest a=1, token= Bearer aB3x ok"), "authorization=*** ok")
+        for line, masked in (
+            ("authorization=Digest a=1, token= Bearer aB3x ok", "authorization=*** ok"),
+            ('authorization=Digest a=1, token= Bearer "ab cd9zqxw" ok', "authorization=*** ok"),
+            (
+                'headers={Authorization=Digest username="ann", Proxy-Authorization= Digest realm="My Proxy", nonce="n1", '
+                'response="cd9secret"}',
+                "headers={Authorization=***}",
+            ),
+            ('authorization=Digest a=1, token= Digest realm="a"b9secret ok', "authorization=*** ok"),
+            ("authorization=Digest a=1, token= Digest realm=My Realm, nonce=ab, response=cd ok", "authorization=*** ok"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.mask(line), masked)
 
     def test_a_single_quote_left_open_inside_a_json_string(self):
         self.assertEqual(
@@ -881,7 +948,7 @@ class LogMaskTest(unittest.TestCase):
     def test_generated_lines_keep_no_credential(self):
         rnd = random.Random(8)
         leads = ("", "&", ":", ")", " ", ",", ";", ".", "}", "/", "=")
-        before = ("", "Couldn't refresh: ", "user's ", '"x" ', '5" screen ', "users' list ", "range=[0, 100), ", "[x, ", ":) ")
+        before = ("", "Couldn't refresh: ", "can't ", "user's ", '"x" ', '5" screen ', "users' list ", "range=[0, 100), ", "[x, ", ":) ")
         around = (
             "%s", "{%s}", "Login(%s)", "Login({%s})", '"req %s"', "'req %s'", "{x=[%s]}", 'url="/cb?%s"',
         )
@@ -895,7 +962,7 @@ class LogMaskTest(unittest.TestCase):
             return quote + rnd.choice(leads) + "zQ" + rnd.choice(("", "=", "/x", "(b)", " zQ2", ")w")) + quote
 
         def credential():
-            quote, kind = rnd.choice("\"'"), rnd.randrange(8)
+            quote, kind = rnd.choice("\"'"), rnd.randrange(11)
             if kind == 0:
                 return "password=" + quoted(quote)
             if kind == 1:
@@ -910,6 +977,13 @@ class LogMaskTest(unittest.TestCase):
                 return "authorization=Token " + rnd.choice(("zQJjZGU=", "zQ1=", "zQ12"))
             if kind == 6:
                 return 'Authorization=Digest username="ann", Proxy-Authorization=%sBasic zQNlcjpw' % rnd.choice(("", " "))
+            if kind == 7:
+                schemes = rnd.choice(("Bearer Bearer", "Bearer Basic", "Basic Token"))
+                return "authorization=%s %s" % (schemes, rnd.choice(("zQ1", "zQ12=", '"zQ a"')))
+            if kind == 8:
+                return """token='{"access":"zQ3x","name":"O'zQil","refresh":"zQ9k"}'"""
+            if kind == 9:
+                return 'authorization=Digest a=1, token= Digest realm="zQ Proxy", nonce=%s' % rnd.choice(('"zQ"', "zQ1"))
             values = [rnd.choice((quoted(quote), quote * 2, "zQ/x=", "zQ(b)")) for _ in range(3)]
             pairs = ", ".join("%s=%s" % pair for pair in zip(rnd.sample(names, 3), values))
             return "authorization=%s %s" % (rnd.choice(("Digest", "MAC")), pairs)

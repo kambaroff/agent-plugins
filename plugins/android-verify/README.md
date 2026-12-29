@@ -17,7 +17,21 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.9
+Version: 0.2.10
+
+## What's New in 0.2.10
+
+- `log-mask.py` is as fast as 0.2.8 again on a line with many brackets and credentials: 0.2.9 could spend
+  a minute on one line of 4000 characters. A value with more than 20 credential names in it is
+  masked to the end of the line.
+- An apostrophe inside a word does not close a single-quoted value (`"name":"O'Neil"` in
+  `token='{…}'`, `can't` later in the line), and JSON in single quotes that breaks off ends with the JSON
+  string around it, so the fields after it stay.
+- A scheme written twice (`Bearer Bearer …`) is masked with the word after it, also when a value ends right
+  at `Bearer`.
+- A `Digest` or `MAC` list after a space (`Proxy-Authorization= Digest realm="My Proxy", nonce=…`) is masked
+  whole.
+- An unclosed escaped quote no longer ends the mask right before a `Digest` or `MAC` parameter.
 
 ## What's New in 0.2.9
 
