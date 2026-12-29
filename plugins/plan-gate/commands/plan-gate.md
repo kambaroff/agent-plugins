@@ -84,6 +84,8 @@ repository, so it never shows up in a diff — with these sections:
 6. **Slicing** — when `max_change` is set and the estimate exceeds it: how the work splits into
    consecutive changes, each with its own estimate, each one buildable on its own. One pass of Steps 4–6
    carries out one slice: the person commits it after its report, and the next one goes on with `--resume`.
+   Each slice names its own part of **Tests** and **Verify**: what must hold with this slice and the ones
+   before it, without the later ones. The last slice runs all of **Verify**.
 7. **Do not** — what the executor must not touch: files outside the steps, dependencies, public
    APIs not named in the steps, unrelated refactoring.
 8. **Open questions** — what the person has to decide.
@@ -107,7 +109,7 @@ of the baseline and drop out of Step 5. If the commit recorded there is gone
 
 Then compare `HEAD` and the branch with the ones recorded there (`git rev-parse HEAD`,
 `git rev-parse --abbrev-ref HEAD`; a baseline written before 0.2.6 has no branch: compare `HEAD` only, and
-add the branch to the baseline now, marked as noted on this pass).
+when it matches add the current branch to the baseline).
 Nothing in this command moves either, so a difference is a commit, a pull, a branch switch or a rebase
 from outside the plan: stop and ask, whoever made it. Going on would show it in Step 5 as the
 executor's change, or hide the executor's change in it. The person decides:
@@ -115,10 +117,11 @@ executor's change, or hide the executor's change in it. The person decides:
 - go back to the recorded `HEAD` and branch — compare both again before going on;
 - have the baseline taken again. This is the usual answer when a finished slice has been reported and
   the person has committed it. What the executor changed before that is no longer checked, and the
-  report says so. Before the new baseline replaces the old one, write under **Passes** in the plan file:
-  the old `HEAD` and branch, the new ones, what moved them and what the person decided, the steps that are
-  closed by it — the ones the person says are in those commits — and the steps already carried out but not
-  committed: their work becomes part of the new baseline;
+  report says so. Before the new baseline replaces the old one, write under **Passes** in the plan file
+  the old `HEAD` and branch, the new ones, what moved them and what the person decided. Ask which steps are
+  in those commits and add `closed` to them; settle a step left as `started` as described below. The work of
+  a `done` or `checked` step that is not in the commits becomes part of the new baseline: add
+  `in the baseline` to it;
 - stop here.
 
 Show what there is to decide on: both values, `git log --oneline <recorded HEAD>..HEAD` and
@@ -129,9 +132,12 @@ commits are the executor's, and a pulled one would turn into its change.
 An **Executor commits** list in a plan written by 0.2.4 or 0.2.5 does not change this. When the steps of
 such a plan let the executor commit, take that out and go through the gate again.
 
-A baseline written before 0.2.3 has no `HEAD`: say so, and ask whether anything was pulled, committed or
-switched since, and add the current `HEAD` to it, marked as noted on this pass. Its untracked-file lines
-may be relative to the directory that run started in, so Step 5 does not compare untracked files with it.
+A baseline written before 0.2.3 has no `HEAD`, but its commit gives it. When the status in the baseline
+lists tracked files, that commit is a `git stash create` snapshot and `HEAD` was its first parent
+(`git rev-parse <commit>^1`); otherwise it is `HEAD` itself. Compare the current `HEAD` with it as above, and
+write it into the baseline. Its untracked-file lines may be relative to the directory that run started in:
+write `untracked files: not compared` into the baseline too. Step 5 goes by that line, not by a missing
+`HEAD`; a baseline taken again does not have it.
 
 The baseline is five things:
 
@@ -154,14 +160,36 @@ Any of these commands exiting non-zero, or `git stash create` printing something
 id, is not a baseline: stop and say so, as in Context. Falling back to `HEAD` there would turn the
 person's own changes into the executor's.
 
-Write under **Passes** which steps this pass carries out: all of them, or, when the plan is sliced, the
-next slice — one slice per pass. A pass that is there but not reported was interrupted: go on with it. When
-an earlier slice is there as reported but not as closed, its work is
-still uncommitted: ask the person to commit it first. If they would rather go on, say that the two slices
-may no longer come apart into separate commits, and check the steps of both in Step 5.
+**Passes** in the plan file holds the status of every step, and is written as soon as one changes:
 
-Launch the `executor` agent with: the plan file's path, the repository root, the steps of this pass, and
-the policy files. Model: `executor_model` (`sonnet` by default).
+- `not done` — at the start, and when the executor stopped at it;
+- `started` — given to the executor, no report yet;
+- `done` — the executor reported it done;
+- `checked` — it went through Step 5 and the report;
+- `closed`, next to one of these — the person committed it;
+- `in the baseline`, next to one of these — its work went into a baseline taken again.
+
+A plan with a **Baseline** and no status per step was started by 0.2.7 or earlier; up to 0.2.6 several slices
+could run at once, and "reported" in 0.2.7 took in steps that were not done. Ask the person which steps are
+done and which are committed, and write that down before anything runs.
+
+A step left as `started` was interrupted: look at its files in `git diff <baseline commit>`, show what is
+there and ask whether it is done, to be finished or to be put back by the person.
+
+The steps of this pass are all of the plan's, or, when it is sliced, the ones of the first slice that is not
+finished: it has a step that is `not done`, or `done` and neither `closed` nor `in the baseline`. One slice per
+pass. When a slice before it is `checked` and not `closed`,
+ask where its work is:
+
+- still uncommitted — ask the person to commit it first. If they would rather go on, say that the two slices
+  may no longer come apart into separate commits, and check the steps of both in Step 5;
+- committed on another branch, with `HEAD` back at the baseline's — add `closed` and the branch, no new
+  baseline is needed. Its files must be as they were in the baseline: when `git diff <baseline commit>` or
+  the untracked files still show its work, it would be taken for this pass's; have the baseline taken again.
+
+Launch the `executor` agent with: the plan file's path, the repository root, the steps of this pass that are
+`not done`, and the policy files. Model: `executor_model` (`sonnet` by default). When there are none left, go
+on to Step 5.
 
 The executor reports per step: done or stopped, files changed, commands run and their result, and every
 deviation. A stopped step comes back to you, not to a retry: decide whether the
@@ -169,9 +197,10 @@ plan was wrong (revise it and go through the gate again for that part) or the ex
 it back with the clarification).
 
 The executor does not commit, and git is what shows it, not the report. Compare `HEAD` and the branch with
-the baseline's again before every run and after it — a fix round of Step 5 is a run too — and at the start
-of Step 5. Always with the baseline's, not with what they were before the run: a commit or a pull between
-two runs would go unnoticed. When either differs, stop there, whatever the report says, and ask as above.
+the baseline's again before every run and after it — a fix round of Step 5 is a run too — at the start of
+Step 5, right before its review and before the report. Always with the baseline's, not with what they were
+before the run: a commit or a pull between two runs would go unnoticed. When either differs, stop there,
+whatever the report says, and ask as above.
 
 No Agent tool (Codex): carry out the approved steps yourself in this session, holding to the plan
 exactly as the executor would — the gate has already happened. You do not commit, push or switch
@@ -180,11 +209,13 @@ branches either, and the same comparison applies.
 ## Step 5 — Verify against the plan
 
 Compare `HEAD` and the branch with the baseline's first, as in Step 4. The steps to check are the ones of
-this pass, and of an earlier one that is reported and not closed. Closed steps, and steps carried out
-before the baseline was taken again, are not in the change: they are not missing, and the report names them
-as not checked. Steps of later slices are not due yet.
+this pass, and of an earlier slice that is not `closed` when the person chose to go on. Steps that are
+`closed` or `in the baseline` are not in the change: they are not missing. Steps of later slices, and their
+tests, are not due yet.
 
-1. Run the plan's **Verify** commands yourself and read their output; a summary line is not evidence.
+1. Run the **Verify** commands yourself and read their output; a summary line is not evidence. When the plan
+   is sliced, run the ones of the slices being checked. A sliced plan written before 0.2.8 names them for the
+   whole plan only: say which ones need a later slice, and leave those to it.
 2. Check the change against the plan — always, whatever `review` says. The change is what differs from
    the baseline, not from `HEAD`:
    - tracked files: `git diff <baseline commit>`;
@@ -193,7 +224,7 @@ as not checked. Steps of later slices are not due yet.
      have is new: `git diff` does not show new files, so read each one; without `--untracked-files=all` a
      new directory is one `?? dir/` line and the files in it are not listed. A baseline path with another
      hash was changed; a baseline path that is no longer listed was deleted, moved or added to the
-     index. With a baseline written before 0.2.3 (no `HEAD` in it) do not compare untracked files: its
+     index. With `untracked files: not compared` in the baseline do not compare them: its
      paths can be relative to the directory that run started in, and every file would look both new and
      deleted. Read the `??` files a step names, list the others in the report as not checked, and send
      none of them to the executor. List the baseline's own `??` paths there too, as they are written: a
@@ -210,14 +241,14 @@ as not checked. Steps of later slices are not due yet.
    code is left behind.
 3. Review the code on top of that:
    - `review: auto` (default) — with the `combined-review` plugin installed, run `/review` on the
-     uncommitted work: `HEAD` is still the baseline's, so that is the whole change. It
-     compares with `HEAD`, so it fits only when the baseline's commit is the current `HEAD`. When it is a
-     snapshot — tracked files already had changes — review inline: a file the executor put back to its
-     `HEAD` version is not in `/review`'s diff at all. Review inline without the plugin or when `/review`
-     fails, too;
+     uncommitted work. It compares with `HEAD`, so it fits only when the baseline's commit is the current
+     `HEAD`: compare again right before it, the person may have committed while **Verify** ran, and that part
+     would not be reviewed. When the commit is a snapshot — tracked files already had changes — review
+     inline: a file the executor put back to its `HEAD` version is not in `/review`'s diff at all. Review
+     inline without the plugin or when `/review` fails, too;
    - `review: inline` — always inline.
    An inline review reads `git diff <baseline commit>` and, whole, every untracked file that is new or has
-   another hash than in the baseline: the diff shows neither. With a baseline written before 0.2.3 those are
+   another hash than in the baseline: the diff shows neither. With `untracked files: not compared` those are
    the `??` files a step names.
    Note which review actually ran, and why, for the report.
 4. Findings in the change go back to the executor as a numbered fix list; a finding in a change that
@@ -226,8 +257,12 @@ as not checked. Steps of later slices are not due yet.
 
 ## Step 6 — Report
 
-Mark the steps of this pass as reported under **Passes**. When the plan is sliced, stop after the report,
-even if the approval covered all slices: the person commits this one, and `--resume` takes the next.
+Compare `HEAD` and the branch with the baseline's once more. When they have moved, say so in the report and
+ask as in Step 4.
+
+Under **Passes** the steps that are done and went through Step 5 become `checked`; one that is not done stays
+`not done`, and `--resume` goes on with it before the next slice. When the plan is sliced, stop after the
+report, even if the approval covered all slices: the person commits this one, and `--resume` takes the next.
 
 - each plan step: done / changed / not done, with the files;
 - verification commands and their results;
@@ -235,6 +270,8 @@ even if the approval covered all slices: the person commits this one, and `--res
 - the baseline, when the tree was not clean before Step 4: those changes were left as they were;
 - every time `HEAD` or the branch had moved, earlier passes included (**Passes** has them): what moved it,
   what the person decided, and what is not checked because of that;
+- the steps of earlier passes, by what **Passes** says: the ones that were `checked` before they were
+  committed, and apart from them the ones nobody checked — `closed` or `in the baseline` without `checked`;
 - the slices that are left, and the `--resume` command for the next one;
 - untracked files that were not checked against an older baseline, the ones only that baseline names
   included;

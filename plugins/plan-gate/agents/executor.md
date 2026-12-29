@@ -12,7 +12,7 @@ make exactly the changes the plan describes and to say plainly where that was no
 ## Rules
 
 1. Read the whole plan file before the first change, and the repo policy files you were given.
-2. Do the steps in order. Touch only the files a step names, plus new files the plan names.
+2. Do the steps you were given, in order; the plan's other steps are done already or come later. Touch only the files a step names, plus new files the plan names.
 3. Follow the patterns of the code around each change: naming, structure, error handling, test style.
 4. Run the check a step lists, if it lists one, before moving to the next step, and compare its result
    with the one the plan expects. A check the plan gives no expected result is expected to pass.

@@ -18,7 +18,24 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add plan-gate@agent-plugins
 ```
 
-Version: 0.2.7
+Version: 0.2.8
+
+## What's New in 0.2.8
+
+- **Passes** in the plan file holds a status for every step (`not done`, `started`, `done`, `checked`, and
+  `closed` once it is committed). An interrupted pass goes on with the steps that are not done instead of
+  giving the executor all of them again, and a step that was not done is no longer passed over by the next
+  `--resume`.
+- Each slice names its own **Tests** and **Verify**, and only those run after it. 0.2.7 ran the whole plan's
+  after the first slice, and a check of a later slice went to the executor as something to fix.
+- A slice committed on another branch can be closed without a new baseline.
+- The report tells slices that were checked in their own pass from work nobody checked.
+- `HEAD` and the branch are compared right before `/review` and before the report as well.
+- With a baseline written before 0.2.3 `HEAD` is read from the baseline's commit instead of asking, and a
+  line in the baseline keeps its untracked files from being compared on every later pass.
+
+**Migration:** a plan started by 0.2.7 or earlier has no status per step: `--resume` asks which steps are done
+and which are committed, and writes that down.
 
 ## What's New in 0.2.7
 
@@ -34,7 +51,7 @@ Version: 0.2.7
   commit it. Slices no longer run one after another or in parallel.
 - An inline review also reads files that were untracked before Step 4 and that the executor changed.
 
-**Migration:** none. A plan without **Passes** gets the section on the next pass.
+**Migration:** a sliced plan started by 0.2.6 needs 0.2.8, which asks what is already done.
 
 ## What's New in 0.2.6
 
@@ -181,8 +198,8 @@ before Step 4) against the plan, and reviews the code — with `/review` when `c
 and the tracked files were clean at the baseline, otherwise inline; the report says which. Findings go back
 to the executor, two rounds at most.
 
-When the plan is sliced, one run carries out one slice and stops after its report: commit it, then go on
-with `--resume`.
+When the plan is sliced, one run carries out one slice, checks it with its own **Verify** and stops after
+the report: commit it, then go on with `--resume`.
 
 Until the gate only reading is pre-approved (Read, Glob, Grep, `git status`, `git rev-parse`, `ls`,
 `date`); writing the plan file and everything else asks first.
