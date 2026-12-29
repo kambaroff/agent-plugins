@@ -37,7 +37,8 @@ tag is called; in the message only values are replaced with `***`:
   of a parameter `Digest` or `MAC` is known to have. The list ends before a
   credential with a scheme of its own (`Proxy-Authorization=Basic ...`). A quote
   right after `name=` opens the value, whatever follows it, unless that is the
-  next JSON field; inside an unquoted value a quote ends it when it closes the
+  next JSON field. A value that takes in the name of another credential goes on to
+  the end of that one's; inside an unquoted value a quote ends it when it closes the
   string the pair stands in, and is part of it when the value goes on. When it
   is not clear which, the text is masked.
   A query inside another pair's value (`url=...?code=...`) is checked pair by
@@ -87,7 +88,7 @@ VALUE_END = " \t,;&\"'\\)]}"
 QUOTE = re.compile(r"(?<!\\)(\\*)([\"'])")
 AFTER_STRING = re.compile(
     r"$|[\s\"'\\<>]"
-    r"|[.!?:;,&)\]}>]+(?:$|[\s\"'\\<{\[]|[\w.-]+=|(?:-?\d+|true|false|null)\s*[,\]}])"
+    r"|[.!?:;,&)\]}>]+(?:$|[\s\"'\\<{\[]|[\w.-]+=|(?:-?\d+(?:\.\d+)?|true|false|null)\s*[,\]}])"
 )
 NEXT_FIELD = re.compile(r"\s*,\s*(\\*)([\"'])[\w.-]+\1\2\s*:")
 BRACKETS = {")": "(", "]": "[", "}": "{"}
@@ -257,18 +258,17 @@ def open_brackets(text):
 def open_strings(text):
     """Strings opened in text and not closed in it: (escape level, quote) of each. An apostrophe inside a word
     is not a quote."""
-    double, single = [], []
+    opened = []
     for match in QUOTE.finditer(text):
         at = match.start(2)
         if match.group(2) == "'" and text[max(at - 1, 0) : at].isalnum() and text[at + 1 : at + 2].isalnum():
             continue
         string = (escape_level(len(match.group(1))), match.group(2))
-        opened = double if match.group(2) == '"' else single
         if string in opened:
             del opened[opened.index(string):]
         else:
             opened.append(string)
-    return double + single
+    return opened
 
 
 def next_field(text, quote):
@@ -280,9 +280,9 @@ def next_field(text, quote):
 def closing_quote(text, i, strings):
     """Index of the quote at i, its backslashes included, when it closes a string around the credential: one of
     those opened before, with nothing or a separator after it, or one the next JSON field follows. -1
-    otherwise, and when a Digest or MAC parameter follows."""
+    otherwise."""
     match = QUOTE.match(text, i)
-    if not match or AUTH_PARAM_KNOWN.match(text, match.end()):
+    if not match:
         return -1
     level = escape_level(len(match.group(1)))
     known = (level, match.group(2)) in strings and AFTER_STRING.match(text, match.end())
@@ -298,12 +298,16 @@ def opening_quote(text, i):
 
 def quoted_end(text, start, quote, strings):
     """End of the quoted value that starts at start. An escaped quote that is not closed ends with the string
-    around it, a single one before the next JSON field."""
+    around it, a single one before the next JSON field, unless it holds JSON itself."""
     end = string_end(text, start, quote)
+    if quote == "'" and (string_close(text, start, quote) >= 0 or text[start + 1 : start + 2] in ("{", "[")):
+        return end
     level = escape_level(len(quote) - 1)
     for match in QUOTE.finditer(text, start + len(quote), end) if level or quote == "'" else ():
         around = escape_level(len(match.group(1)))
-        if match.group(2) == '"' and (next_field(text, match) if quote == "'" else around < level):
+        if match.group(2) != '"':
+            continue
+        if next_field(text, match) and (around, '"') in strings if quote == "'" else around < level:
             close = closing_quote(text, match.start(), strings)
             if close >= 0:
                 return close
@@ -348,8 +352,10 @@ def word_end(text, i, strings):
         if close >= 0:
             return close
         quote = QUOTE.match(text, run)
-        if not quote or run == i or AFTER_STRING.match(text, quote.end()) or text[quote.end()] in VALUE_END:
+        if not quote:
             return end
+        if run == i or AFTER_STRING.match(text, quote.end()) or text[quote.end()] in VALUE_END:
+            return quote.start(2) - escape_level(len(quote.group(1)))
         i = quote.end()
 
 
@@ -395,7 +401,7 @@ def param_value_end(text, i, opened, strings):
         quote = QUOTE.match(text, i)
         if quote:
             close = closing_quote(text, i, strings)
-            if close >= 0:
+            if close >= 0 and not AUTH_PARAM_KNOWN.match(text, quote.end()):
                 return close
             i = quote.end()
             continue
@@ -418,7 +424,9 @@ def auth_params_end(text, pos, opened, strings, quoted, quoted_only):
     quoted_only, before the first parameter whose value is not quoted."""
     end = pos
     while True:
-        at = AUTH_PARAM_NAME.match(text, pos).end()
+        name = AUTH_PARAM_NAME.match(text, pos)
+        scheme = SCHEME_AND_GAP.match(text, name.end()) if secret_name(name.group(0)) else None
+        at = scheme.end() if scheme else name.end()
         quote = opening_quote(text, at)
         if quote:
             end = quoted_end(text, at, quote, strings)
@@ -429,8 +437,11 @@ def auth_params_end(text, pos, opened, strings, quoted, quoted_only):
             end = param_value_end(text, at, opened, strings)
         gap = AUTH_PARAM_GAP.match(text, end)
         name = AUTH_PARAM_NAME.match(text, gap.end()) if gap else None
-        if not name or (secret_name(name.group(0)) and SCHEME_AND_GAP.match(text, name.end())):
+        if not name:
             return end
+        if PAIR_KEY.fullmatch(text, gap.end(), name.end()) and secret_name(name.group(0)):
+            if SCHEME_AND_GAP.match(text, name.end()):
+                return end
         pos = gap.end()
 
 
@@ -460,6 +471,32 @@ def unquoted_end(text, start, before, strings):
     return end - min(spare, len(open_brackets(before)))
 
 
+def credential_pair(text, match):
+    """Whether the matched `name=` names a credential; `code` does after `?` or `&`."""
+    name, before = match.group(1), text[max(match.start() - 1, 0) : match.start()]
+    return secret_name(name) or (name.lower() == "code" and before in ("?", "&"))
+
+
+def pair_end(text, start, head):
+    """Opening quote and end of the value of a credential pair at start; head is the masked text up to it. When
+    the value takes in the name of another credential, it goes on to the end of that one's value: a quote was
+    read the wrong way round, and what follows the second name is not to be left open."""
+    strings = open_strings(head)
+    quote = opening_quote(text, start)
+    end = quoted_end(text, start, quote, strings) if quote else unquoted_end(text, start, head, strings)
+    match = PAIR_KEY.search(text, start, end)
+    while match:
+        if credential_pair(text, match):
+            before = text[: match.end()]
+            strings, inner = open_strings(before), opening_quote(text, match.end())
+            if inner:
+                end = max(end, quoted_end(text, match.end(), inner, strings))
+            else:
+                end = max(end, unquoted_end(text, match.end(), before, strings))
+        match = PAIR_KEY.search(text, match.end(), end)
+    return quote, end
+
+
 def mask_pairs(text):
     out, pos, i = [], 0, 0
     while True:
@@ -467,20 +504,13 @@ def mask_pairs(text):
         if not match:
             break
         i = match.end()
-        name, start = match.group(1), match.end()
-        before = text[match.start() - 1] if match.start() else ""
-        if not (secret_name(name) or (name.lower() == "code" and before in ("?", "&"))):
+        start = match.end()
+        if not credential_pair(text, match):
             continue
-        head = "".join(out) + text[pos:start]
-        strings = open_strings(head)
-        quote = opening_quote(text, start)
-        if quote:
-            end, masked = quoted_end(text, start, quote, strings), quote + MASK + quote
-        else:
-            end, masked = unquoted_end(text, start, head, strings), MASK
-            if end == start:
-                continue
-        out += [text[pos:start], masked]
+        quote, end = pair_end(text, start, "".join(out) + text[pos:start])
+        if end == start:
+            continue
+        out += [text[pos:start], quote + MASK + quote]
         pos = i = end
     out.append(text[pos:])
     return "".join(out)

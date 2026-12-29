@@ -17,7 +17,29 @@ codex plugin marketplace add kambaroff/agent-plugins
 codex plugin add android-verify@agent-plugins
 ```
 
-Version: 0.2.8
+Version: 0.2.9
+
+## What's New in 0.2.9
+
+- `log-mask.py`: when the masked text takes in the name of another credential, the mask goes on to the end
+  of that one's value. 0.2.8 stopped at the quote after the name and left the value open when the first one
+  was empty or a quote before it was read the wrong way round (`url="…?code=", password="…"`,
+  `Token YWJjZGU=', password='…'`). More of the rest of such a line is lost.
+- JSON in single quotes (`token='{"access":"…","refresh":"…"}'`) is masked whole again, also when the line
+  breaks off inside it.
+- `id`, `uri`, `response` and the like after a closing quote are ordinary fields unless the quote is inside
+  a `Digest` or `MAC` list: `"authorization=Basic …", uri=/api, … [session="…"]` no longer opens `session`,
+  and `\"token=…\", id=42` in a JSON string leaves valid JSON.
+- A credential with a space after `=` in a `Digest` or `MAC` list (`Proxy-Authorization= Basic …`) is masked.
+- A single quote left open in one JSON string (`users' list`) no longer affects the next one; the backslash
+  of an escaped quote after a value stays; a decimal number after a closing quote is recognised.
+
+**Known limits.** Quotes and brackets that do not pair up can be read two ways, and these forms leave what
+follows open: `<` right after a quote inside a value (`mac=ab"<…`), `[1)` earlier in the line counted as a
+half-open range, a base64-like name before a quote and a dot (`Bearer key=".x=…`), a bracket of another
+kind before `&` (`{authorization=MAC mac=abc)&…`). The other way round, text that is not a credential is
+lost after an empty value before a quote (`"/cb?token="}, code=401`), after a quote followed by `|`, `-` or
+`(`, and when a known parameter name comes later in the line (`mac=…};result={code=401, id=42}`).
 
 ## What's New in 0.2.8
 
